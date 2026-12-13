@@ -8,8 +8,9 @@ How many trials and tasks does it take to believe a 3-point gap between two codi
 trialnoise splits the variance of public [Terminal-Bench 2](https://www.tbench.ai) trial outcomes
 into task, cell (scaffold x model), task x cell, trial and run, separates scaffold from model, and
 turns the result into a calculator. The calculator is calibrated on public multi-vendor data and
-checked on submissions it never saw. It extends [evalnoise](https://github.com/h-a-forster/evalnoise),
-whose data were Claude-only and whose run term rested on 7 degrees of freedom.
+checked on submissions it never saw. It supersedes and absorbs [evalnoise](https://github.com/h-a-forster/evalnoise), bringing its
+variance-components estimators, REML fit, power planner, and Inspect/lm-eval adapters into one
+package (evalnoise's earlier study used Claude-only data with 7 df for the run term).
 
 ## Findings
 
@@ -96,7 +97,7 @@ passk.trials_needed(k=5, width=0.10, tasks=89, kind="guaranteed")
 `uv run trialnoise passk --table your_trials.csv --k 5` prints each cell's pass^k and pass@k with
 95% intervals (columns: cell, task, reward; a reward of 1 is a pass).
 
-## Your own Inspect logs
+## Your own eval logs (Inspect, lm-eval, CSV/JSONL)
 
 `trialnoise inspect` reads logs written by [Inspect](https://inspect.aisi.org.uk/) (`inspect_ai`)
 and prints the same decomposition for your eval, and the design a stated gap needs.
@@ -117,6 +118,18 @@ unfinished ones, samples with no value, copies superseded by an `eval_retry`, an
 lacks. The plan is for a paired comparison of two cells like yours, at the point estimates and at
 their 95% upper limits; with one model only the fixed-items plan is identified. Why it reads logs
 this way: [docs/DESIGN.md](docs/DESIGN.md#inspect-logs).
+
+`trialnoise eval` (absorbed from `evalnoise`) estimates multi-arm variance components directly
+from Inspect JSON/eval logs, `lm-eval` `samples_*.jsonl` files, or CSV/Parquet trial tables,
+with optional cluster bootstrap (`--bootstrap N`) and REML (`--reml`):
+
+```sh
+uv run trialnoise eval samples_gsm8k_*.jsonl --metric exact_match --bootstrap 500 --reml
+uv run trialnoise eval trials.csv --json
+```
+
+The same estimators, planner, and adapters are exported from `trialnoise` (`estimate`, `reml`,
+`bootstrap`, `plan`, `mde`, `tasks_needed`, `from_inspect`, `from_lm_eval`).
 
 ## Reproduce
 

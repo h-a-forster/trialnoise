@@ -55,6 +55,9 @@ def test_run_term_degrees_of_freedom_balanced():
     # Regression: rounding left a tiny eigenvalue counted as rank, giving R instead of R - 1
     # run degrees of freedom and a downward-biased run variance.
     df = simulate(TRUE, tasks=20, arms=1, runs=3, seed=1)
+    # One arm: item x arm is part of the item term.
+    assert estimate(df).components.absorbed["item_arm"] == "item"
+    assert reml(df).absorbed["item_arm"] == "item"
     rt = estimate(df).run_term
     assert rt.df == 2
     assert rt.k == pytest.approx(20 * 2)
@@ -109,7 +112,8 @@ def test_single_arm_and_pairs():
     means = df.groupby("arm")["score"].mean()
     assert p["difference"] == pytest.approx(means["arm1"] - means["arm0"])
     one = estimate(df, arms=["arm0"]).components
-    assert math.isnan(one.item_arm) and one.absorbed == {"item_run": "item"}
+    assert math.isnan(one.item_arm)
+    assert one.absorbed == {"item_arm": "item", "item_run": "item"}
 
 
 def test_bootstrap_is_seeded_and_brackets_estimate():
@@ -204,6 +208,9 @@ def test_run_interval_is_degenerate_not_zero_width():
     assert hi == pytest.approx((500.0 / stats.chi2.ppf(0.025, 1) - 10.0) / 10.0, rel=1e-4)
     # A bounded score range caps both ends.
     assert RunTerm(ss=500.0, df=1, k=10.0, rss=100.0, df_res=10).interval(max_var=25.0)[1] == 25.0
+    # A level outside (0, 1) is an error, not a degenerate interval.
+    with pytest.raises(ValueError, match="level"):
+        RunTerm(ss=500.0, df=1, k=10.0, rss=100.0, df_res=10).interval(level=1.5)
 
 
 def test_run_interval_covers_with_an_uncertain_residual():
@@ -211,14 +218,19 @@ def test_run_interval_covers_with_an_uncertain_residual():
     # as known (the chi-square interval) covers about 0.82 here; the MLS interval ~0.95.
     rng = np.random.default_rng(0)
     run, s2, df, k, df_res, sims = 1.0, 20.0, 4, 8.0, 4, 2000
-    hits = 0
+    hits = chi2_hits = 0
+    q_lo, q_hi = stats.chi2.ppf([0.025, 0.975], df)
     for _ in range(sims):
         ss = (s2 + run * k / df) * rng.chisquare(df)
-        lo, hi = RunTerm(
-            ss=ss, df=df, k=k, rss=s2 * rng.chisquare(df_res), df_res=df_res
-        ).interval()
+        rss = s2 * rng.chisquare(df_res)
+        lo, hi = RunTerm(ss=ss, df=df, k=k, rss=rss, df_res=df_res).interval()
         hits += int(lo <= run <= hi) if math.isfinite(lo) else 0
-    assert abs(hits / sims - 0.95) < 3 * math.sqrt(0.95 * 0.05 / sims)
+        # ss / E[ms] ~ chi2(df) with E[ms] = s2 + run k / df, s2 taken as rss / df_res.
+        chi2_lo, chi2_hi = ((ss / q - rss / df_res) * df / k for q in (q_hi, q_lo))
+        chi2_hits += int(chi2_lo <= run <= chi2_hi)
+    tol = 3 * math.sqrt(0.95 * 0.05 / sims)
+    assert abs(hits / sims - 0.95) < tol
+    assert abs(chi2_hits / sims - 0.82) < 0.03  # it undercovers (0.822 with this seed)
 
 
 def test_estimates_do_not_depend_on_the_score_offset():

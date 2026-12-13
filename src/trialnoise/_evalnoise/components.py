@@ -130,6 +130,8 @@ class RunTerm:
         below zero (the runs agree more closely than the residual allows), no run variance
         fits and the interval is degenerate: (nan, nan), not a zero-width [0, 0].
         """
+        if not 0 < level < 1:
+            raise ValueError("level must be between 0 and 1")
         if not self.identified():
             return (NAN, NAN)
         if not max_var > 0:
@@ -345,6 +347,7 @@ def _estimate_coded(
     item_arm = NAN
     if n_arms == 1:
         item = float(np.var(yt[0], ddof=1) - vt.mean())
+        absorbed["item_arm"] = "item"
     else:
         grand = yt.mean()
         col = yt.mean(axis=0)

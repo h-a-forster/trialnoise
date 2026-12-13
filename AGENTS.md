@@ -19,8 +19,10 @@ and pass@k.
   The `inspect` extra pins `inspect-ai` for `trialnoise inspect`; its tests skip without it.
 - The wheel force-includes `configs/` and `results/v1` as `trialnoise/_bundled`. `data.SHIPPED` finds
   them in a checkout or a wheel; `data.WORK` is where generated files go, never the wheel's copy.
-- `src/trialnoise/_evalnoise/` is vendored: see `VENDORED.md`. Change evalnoise, then copy. Its
-  tests are `tests/test_evalnoise_*.py`.
+- `src/trialnoise/_evalnoise/` and `src/trialnoise/adapters.py` hold the absorbed `evalnoise`
+  core (synced from `evalnoise` at `9235215`, now owned directly here; see `VENDORED.md`). They
+  are re-exported from `trialnoise/__init__.py` and tested by `tests/test_evalnoise_*.py` and
+  `tests/test_adapters.py`.
 - The study reads only `results/v1/trials.parquet` and `official.parquet`; `fetch` and `extract`
   are the only network and raw-data steps. No model calls.
 - Every stochastic function takes a seed; units derive theirs from the unit name. Outputs are
@@ -51,6 +53,7 @@ and pass@k.
 | `src/trialnoise/planner.py` | the calculator over evalnoise's planner; held-out calibration |
 | `src/trialnoise/passk.py` | exact laws, intervals and trials needed for pass^k and pass@k |
 | `src/trialnoise/quality.py` | infrastructure, cost, integrity screen |
+| `src/trialnoise/adapters.py` | Inspect JSON and lm-eval JSONL adapters (absorbed from evalnoise) |
 | `src/trialnoise/inspect_logs.py` | Inspect logs to a trial table; `trialnoise inspect` |
 | `src/trialnoise/validate.py` | Monte Carlo checks |
 | `src/trialnoise/study.py` | runs everything and writes the outputs |

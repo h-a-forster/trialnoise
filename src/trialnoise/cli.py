@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
+import math
 import shutil
 import sys
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
 from trialnoise import (
     __version__,
+    adapters,
     data,
     decompose,
     inspect_logs,
@@ -25,6 +29,9 @@ from trialnoise import (
     study,
     validate,
 )
+from trialnoise._evalnoise import components as eval_components
+from trialnoise._evalnoise import data as eval_data
+from trialnoise._evalnoise import reml as eval_reml
 from trialnoise._evalnoise.data import DataError
 
 RESULTS = data.SHIPPED / "results" / "v1"  # What the read-only commands answer from.
@@ -133,6 +140,101 @@ def cmd_inspect(args: argparse.Namespace) -> int:
         print(json.dumps(study.rounded(result), indent=1))
     else:
         print(inspect_logs.render(reading, result))
+    return 0
+
+
+def _load_eval_files(args: argparse.Namespace) -> pd.DataFrame:
+    fmt = args.input_format
+    files: list[Path] = args.files
+    if fmt == "auto":
+        kinds = set()
+        for path in files:
+            if path.name.startswith("samples_") and path.suffix == ".jsonl":
+                kinds.add("lm-eval")
+            elif path.suffix in (".json", ".eval"):
+                kinds.add("inspect")
+            else:
+                kinds.add("table")
+        if len(kinds) != 1:
+            raise DataError("mixed input formats; pass --input-format")
+        fmt = kinds.pop()
+    if fmt == "inspect":
+        df = adapters.from_inspect(
+            files, scorer=args.scorer, metric=args.metric, arm=args.arm_label
+        )
+    elif fmt == "lm-eval":
+        df = adapters.from_lm_eval(
+            files, metric=args.metric, filter_name=args.filter_name, arm=args.arm_label
+        )
+    else:
+        frames, runless = [], []
+        for path in files:
+            raw = eval_data.read_table(path)
+            frame = eval_data.to_trials(raw, default_arm=args.arm_label)
+            frames.append(frame)
+            if "run" not in raw.columns:
+                runless.append((path, set(frame["arm"])))
+        for (f1, a1), (f2, a2) in itertools.combinations(runless, 2):
+            if a1 & a2:
+                raise DataError(
+                    f"{f1.name} and {f2.name} have no run column but share arm(s) "
+                    f"{', '.join(sorted(a1 & a2))}; add a run column"
+                )
+        df = eval_data.validate(pd.concat(frames, ignore_index=True))
+    if args.scale != 1.0:
+        if not math.isfinite(args.scale) or args.scale == 0:
+            raise DataError("--scale must be a finite non-zero number")
+        df = df.assign(score=df["score"] * args.scale)
+    return df
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(k): _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if hasattr(value, "item"):
+        return _jsonable(value.item())
+    return value
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    df = _load_eval_files(args)
+    est = eval_components.estimate(df)
+    boot = (
+        eval_components.bootstrap(df, draws=args.bootstrap, seed=args.seed)
+        if args.bootstrap
+        else None
+    )
+    reml_c = eval_reml.reml(df) if args.reml else None
+    if args.json:
+        out: dict[str, Any] = {
+            "counts": eval_data.describe(df),
+            "components": est.components.to_dict(),
+            "run_interval": list(est.run_term.interval()),
+            "arm_means": est.arm_means,
+        }
+        if boot is not None:
+            out["bootstrap"] = {"draws": boot.draws, "components": boot.components}
+        if reml_c is not None:
+            out["reml"] = reml_c.to_dict()
+        print(json.dumps(_jsonable(out), indent=1))
+        return 0
+    counts = eval_data.describe(df)
+    print(
+        f"{counts['trials']} trials, {counts['items']} items ({counts['clusters']} clusters), "
+        f"{counts['arms']} arm(s)"
+    )
+    for name in ("item", "item_arm", "run", "item_run", "within"):
+        val = getattr(est.components, name)
+        if name in est.components.absorbed:
+            print(f"{name:10s} folded into {est.components.absorbed[name]}")
+        elif not math.isfinite(val):
+            print(f"{name:10s} not identified")
+        else:
+            print(f"{name:10s} {val:10.5g}  (SD {math.sqrt(max(val, 0.0)):.4g})")
     return 0
 
 
@@ -277,6 +379,24 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--bootstrap", type=int, default=2000)
     p.add_argument("--seed", type=int, default=study.SEED)
     p.add_argument("--write-table", type=Path, help="also write the trial table as csv")
+    p.add_argument("--json", action="store_true", help="print JSON instead of text")
+
+    p = add("eval", cmd_eval, "variance components from CSV/JSONL, Inspect JSON, or lm-eval files")
+    p.add_argument("files", nargs="+", type=Path, help="result file(s)")
+    p.add_argument(
+        "--input-format",
+        choices=("auto", "table", "inspect", "lm-eval"),
+        default="auto",
+        help="auto: .csv/.jsonl = table, .json = Inspect log, samples_*.jsonl = lm-eval",
+    )
+    p.add_argument("--arm-label", help="arm label override")
+    p.add_argument("--scorer", help="Inspect scorer name")
+    p.add_argument("--metric", help="metric name (Inspect dict scores, lm-eval)")
+    p.add_argument("--filter", dest="filter_name", help="lm-eval filter name")
+    p.add_argument("--scale", type=float, default=1.0, help="multiply scores (e.g. 100 for pp)")
+    p.add_argument("--bootstrap", type=int, default=0, help="cluster bootstrap draws (0 = none)")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--reml", action="store_true", help="also fit REML")
     p.add_argument("--json", action="store_true", help="print JSON instead of text")
 
     p = add("fetch", cmd_fetch, "download the pinned sources")
