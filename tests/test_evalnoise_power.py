@@ -94,6 +94,10 @@ def test_tasks_needed_is_minimal_and_unreachable_is_none():
     # One run: the run term alone gives an MDE above 12 for any number of tasks.
     assert mde(r, Design(10**6, 1, 1)) > 12.0
     assert tasks_needed(r, 12.0, runs=1) is None
+    # A target that is not a positive number is an error, not "unreachable".
+    for bad in (0.0, -1.0, math.nan, math.inf):
+        with pytest.raises(ValueError, match="target"):
+            tasks_needed(r, bad)
 
 
 def test_design_effect_scales_the_tasks_needed():

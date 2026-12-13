@@ -321,8 +321,8 @@ def tasks_needed(
 
     Unreachable means the run term alone exceeds the budget: add runs, not tasks.
     """
-    if target <= 0:
-        raise ValueError("target effect must be positive")
+    if not (math.isfinite(target) and target > 0):
+        raise ValueError("target effect must be a positive number")
 
     def ok(t: int) -> bool:
         return (

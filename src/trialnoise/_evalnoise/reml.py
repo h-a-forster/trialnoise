@@ -51,7 +51,8 @@ def reml(df: pd.DataFrame, arms: Sequence[str] | None = None) -> Components:
     if n_arms == 1 and not (has_runs or has_reps):
         # One trial per item: item variance and trial noise are one number.
         return Components(
-            item=float(np.var(y, ddof=1)), absorbed={"item_run": "item", "within": "item"}
+            item=float(np.var(y, ddof=1)),
+            absorbed={"item_arm": "item", "item_run": "item", "within": "item"},
         )
     factors = {"item": item}
     if n_arms > 1 and (has_runs or has_reps):
@@ -72,7 +73,7 @@ def reml(df: pd.DataFrame, arms: Sequence[str] | None = None) -> Components:
     item_v = est.get("item", NAN)
     item_arm = est.get("item_arm", NAN)
     run_v = est.get("run", NAN)
-    absorbed: dict[str, str] = {}
+    absorbed: dict[str, str] = {} if n_arms > 1 else {"item_arm": "item"}
     target = "item_arm" if n_arms > 1 else "item"
     if has_runs and has_reps:
         item_run, within = est["item_run"], resid
