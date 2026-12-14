@@ -3,14 +3,32 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 
-How many trials and tasks does it take to believe a 3-point gap between two coding agents?
+**How many trials and tasks does it take to believe a 3-point gap between two coding agents?**
 
-trialnoise splits the variance of public [Terminal-Bench 2](https://www.tbench.ai) trial outcomes
-into task, cell (scaffold x model), task x cell, trial and run, separates scaffold from model, and
-turns the result into a calculator. The calculator is calibrated on public multi-vendor data and
-checked on submissions it never saw. It supersedes and absorbs [evalnoise](https://github.com/h-a-forster/evalnoise), bringing its
-variance-components estimators, REML fit, power planner, and Inspect/lm-eval adapters into one
-package (evalnoise's earlier study used Claude-only data with 7 df for the run term).
+On [Terminal-Bench 2](https://www.tbench.ai) (89 tasks × 5 trials), a 3-point gap is indistinguishable from noise: to claim agent A beats agent B *on these 89 tasks* takes **17 trials per task**; to claim it will beat B *on tasks like these* takes **717 tasks** at 5 trials when comparing two scaffolds on one model, or **1,008 tasks** when scaffold and model both differ. No number of repeated trials on 89 tasks gets there.
+
+`trialnoise` is both a reproducible empirical study of 46,830 public multi-vendor Terminal-Bench 2 trials and a Python package + CLI for planning and auditing agent evaluations. It decomposes outcome variance into **task**, **cell** (scaffold × model), **task × cell**, **trial**, and **run**; separates **scaffold** from **model**; provides exact sampling laws and intervals for **`pass^k` and `pass@k`**; and turns the calibrated fit into a power calculator validated out of sample on 39 unseen submissions.
+
+It supersedes and absorbs [evalnoise](https://github.com/h-a-forster/evalnoise), bringing its multi-arm variance-components estimators, dense REML fit, cluster bootstrap, power planner, and Inspect/lm-eval adapters into one package.
+
+![Variance decomposition of Terminal-Bench 2 trials and MDE curves showing that more tasks beat more trials](docs/figures/variance_and_mde.png)
+
+## Key numbers at a glance
+
+All figures trace to committed tables in [results/v1](results/v1) (`summary.json`, `planner.json`, `passk.json`). MDEs are 5% two-sided at 80% power for near pairs (≤10 pp apart) at ≥60% pass rate.
+
+| Question | Answer on Terminal-Bench 2 | Source |
+|---|---|---|
+| **3-point gap** (these 89 tasks, fixed) | **17 trials/task** | `planner.json` |
+| **3-point gap** (tasks like these, population) | **717 tasks** (same model) / **1,008 tasks** (neither shared) at 5 trials | `planner.json` |
+| **89 × 5 MDE** (population) | **8.6 pp** (same model) to **10.2 pp** (neither shared) | `summary.json` |
+| **89 × 10 vs. 150 × 5 MDE** | **7.7–9.4 pp** (890 trials) vs. **6.6–7.8 pp** (750 trials — *fewer* trials) | `summary.json` |
+| **Single-trial variance** (108 cells × 89 tasks) | Trial **33.9%**, Task **31.2%**, Task × cell **20.3%**, Cell **14.6%** | `summary.json` |
+| **Scaffold SD within model** | **4.3–5.1 pp** at every score cut (portable); share moves with cut (**5.9% → 47.6%**) | `summary.json` |
+| **Run-to-run SD** (20 submissions, 72 df) | Point estimate `< 0`, 95% upper bound **0.9 pp** (vs. `evalnoise` 2.9 pp on 7 df) | `summary.json` |
+| **Out-of-sample calibration** (252 unseen pairs) | Median obs/pred paired SE **0.94** (**83%** within ±20%) | `heldout.csv` |
+| **Adjacent leaderboard ranks** | **0 / 107** cells and **0 / 25** best-per-scaffold separate at Holm 0.05 | `pairs.csv` |
+| **`pass^5` precision** (5 trials, 89 tasks) | **±9.5 pp** (tasks like these), **±14.4 pp** (fixed, guaranteed); plug-in bias **+3.9 pp** | `passk.json` |
 
 ## Findings
 
@@ -56,10 +74,31 @@ are 95%. MDEs are at 5% two-sided and 80% power, for near pairs with a pass rate
 <!-- end of generated findings -->
 
 This gap is narrow: prior work already showed that adjacent ranks are noise. The decomposition, the
-run term, the scaffold-within-model term and the checked calculator are the new parts.
-[docs/DESIGN.md](docs/DESIGN.md) lists the prior art, and what changed from the first plan.
+run term, the scaffold-within-model term, the checked calculator, and the exact `pass^k` sampling
+laws are the new parts. See [REPORT.md](REPORT.md) for the full generated write-up and
+[docs/DESIGN.md](docs/DESIGN.md) for prior art, estimands, and methodological decisions.
 
-## Use
+### Scaffold vs. model
+
+Filtering to "frontier" models removes model variance while leaving scaffold variance unchanged —
+which is why the scaffold *share* climbs from 5.9% to 47.6% while the portable scaffold SD stays at
+**4.3–5.1 pp** across every cut.
+
+![Model SD vs scaffold-within-model SD across score cuts and largest single-model scaffold spans](docs/figures/scaffold_vs_model.png)
+
+### Out-of-sample calibration and leaderboard noise
+
+The stratified planner generalizes cleanly to 39 later official submissions it never saw (median
+observed/predicted paired SE = 0.94; 83% within ±20%). Meanwhile, adjacent leaderboard entries sit
+far below the noise floor (median gap 0.45 pp across all 107 adjacent cells vs. median paired SE
+3.28 pp and 10.6 pp smallest Holm-separated gap).
+
+![Out-of-sample paired SE calibration and observed adjacent leaderboard gaps vs noise floor](docs/figures/heldout_calibration.png)
+
+## Quick start (CLI)
+
+An installed wheel bundles `results/v1`, so the read-only calculator and leaderboard commands work
+anywhere without a checkout.
 
 ```sh
 uv sync
@@ -67,91 +106,139 @@ uv run trialnoise power --comparison same-model --band high --tasks 89 --trials 
 uv run trialnoise power --target fixed --gap 3
 uv run trialnoise pairs --top 10
 uv run trialnoise pairs --a terminus-2/gpt-5.3-codex --b codex/gpt-5.2
-uv run trialnoise components --table your_trials.csv   # columns: cell, task, reward
+uv run trialnoise components --table your_trials.csv   # CSV or Parquet: cell, task, reward
+uv run trialnoise passk --table your_trials.csv --k 5  # pass^k and pass@k with 95% intervals
 ```
 
-`--comparison` is `same-model`, `same-scaffold` or `neither`. `--band` is the pair's pass rate:
-`low` (below 35%), `mid`, `high` (from 60%) or `all`. `--target population` treats tasks as a sample
-and `--target fixed` asks about these tasks only. `--run upper` adds the run term's upper limit.
+Key `power` flags:
+- `--comparison`: `same-model`, `same-scaffold`, or `neither`
+- `--band`: pair pass-rate band — `low` (<35%), `mid` (35–60%), `high` (≥60%), or `all`
+- `--target`: `population` (generalize to tasks like these) or `fixed` (these tasks only)
+- `--run upper`: include the 95% upper bound on run-to-run variance (`0.9 pp` SD on 72 df)
 
-An installed wheel carries `results/v1`, so these commands need no checkout. Commands that rebuild
-results write under the working folder.
+| Near-pair stratum | 89 × 5 MDE | 89 × 10 MDE | 150 × 5 MDE | Tasks for 3 pp (k=5) | Trials on 89 fixed tasks (3 pp) |
+|---|---:|---:|---:|---:|---:|
+| `same-model/high` | 8.6 pp (7.2–9.8) | 7.7 pp (6.2–9.0) | 6.6 pp (5.5–7.5) | 717 | 17 |
+| `same-scaffold/high` | 9.4 pp (7.7–11.0) | 8.6 pp (6.8–10.3) | 7.2 pp (5.9–8.4) | 857 | 17 |
+| `neither/high` | 10.2 pp (9.0–11.3) | 9.4 pp (8.2–10.6) | 7.8 pp (6.9–8.6) | 1,008 | 17 |
+| `neither/mid` | 10.5 pp (9.5–11.4) | 9.7 pp (8.7–10.6) | 8.1 pp (7.3–8.7) | 1,076 | 19 |
 
-## pass^k and pass@k
+## `pass^k` and `pass@k`
 
-`trialnoise.passk` gives the exact law, mean and variance of the unbiased pass^k and pass@k
-estimators from n trials per task, the benchmark's law by convolution over tasks, intervals, and
-the trials per task an interval width needs. Tables, the Terminal-Bench 2 numbers and an audit of
-public implementations: [REPORT.md](REPORT.md#addendum-2026-11-21-passk-and-passk) and
+`trialnoise.passk` computes the exact sampling law (in exact `Fraction` arithmetic), mean, and
+Hoeffding U-statistic variance of the unbiased `pass^k` and `pass@k` estimators from `n` trials per
+task, the convolved benchmark law across tasks, exact/guaranteed/normal confidence intervals, and
+the trials per task required for a target interval width. Full tables and an audit of six public
+implementations (`tau-bench`, `tau2-bench`, `HAL`, `inspect_ai`, `inspect_evals`, `human-eval`):
+[REPORT.md](REPORT.md#addendum-2026-11-21-passk-and-passk) and
 [docs/DESIGN.md](docs/DESIGN.md#passk-and-passk).
+
+![Terminal-Bench 2 pass^k plug-in bias vs 95% interval half-widths and trials needed for +-5 pp](docs/figures/passk_precision.png)
 
 ```python
 from fractions import Fraction
 from trialnoise import passk
 
-passk.variance(5, 3, Fraction(4, 5))  # one task, n=5, k=3, p=0.8: exact
-passk.benchmark([(5, 5), (3, 5), (0, 5)], k=3)  # (passes, trials) per task
-passk.trials_needed(k=5, width=0.10, tasks=89, kind="guaranteed")
+passk.variance(5, 3, Fraction(4, 5))  # one task, n=5, k=3, p=0.8: exact Fraction
+passk.benchmark([(5, 5), (3, 5), (0, 5)], k=3)  # (passes, trials) per task with 95% intervals
+passk.trials_needed(k=5, width=0.10, tasks=89, kind="guaranteed")  # -> 73 trials/task
 ```
 
-`uv run trialnoise passk --table your_trials.csv --k 5` prints each cell's pass^k and pass@k with
-95% intervals (columns: cell, task, reward; a reward of 1 is a pass).
+```sh
+uv run trialnoise passk --table your_trials.csv --k 5
+```
 
-## Your own eval logs (Inspect, lm-eval, CSV/JSONL)
+## Your own eval logs (Inspect, `lm-eval`, CSV/JSONL)
 
-`trialnoise inspect` reads logs written by [Inspect](https://inspect.aisi.org.uk/) (`inspect_ai`)
-and prints the same decomposition for your eval, and the design a stated gap needs.
+Two commands analyze your own evaluation logs directly:
+
+| Command | Input formats | Extra needed | Best for |
+|---|---|---|---|
+| `trialnoise inspect` | Native Inspect `.eval` and `.json` logs (files or folders) | `--extra inspect` (`inspect-ai`) | Inspect users: automatic retry deduplication, exclusion accounting, variance decomposition, and paired replicate plan |
+| `trialnoise eval` | CSV/JSONL trial tables, Inspect `.json` logs, `lm-eval` `samples_*.jsonl` | None (core dependencies only) | Multi-arm variance decomposition (`item`, `item_arm`, `run`, `item_run`, `within`) with optional `--bootstrap` and `--reml` |
+
+### `trialnoise inspect` (native Inspect `.eval` / `.json`)
 
 ```sh
-uv sync --extra inspect      # in a checkout; or pip install "trialnoise[inspect] @ git+https://github.com/h-a-forster/trialnoise"
+uv sync --extra inspect      # or: pip install "trialnoise[inspect] @ git+https://github.com/h-a-forster/trialnoise"
 uv run trialnoise inspect logs/ --scorer match --gap 5
 uv run trialnoise inspect logs/a.eval logs/b.eval --gap 5 --json --write-table trials.csv
 ```
 
 Each sample is an item (`task/sample id`), each epoch a trial, each model a cell (`--cell log` or
-`--cell metadata:KEY` compare something else), and each log a run. Two logs of one model give a
-run term; `--run upper` plans with its upper limit. Scores C, P, I, N map to 1, 0.5, 0, 0 as in
-Inspect; numbers and booleans are kept; a scorer with a dict value is read as `--scorer name:key`.
-Scores in [0, 1] are shown in points, and `--gap` is in points; other scores stay in their own
-units. Every trial left out is counted: errored samples (or `--errors zero` to score them 0),
-unfinished ones, samples with no value, copies superseded by an `eval_retry`, and items some cell
-lacks. The plan is for a paired comparison of two cells like yours, at the point estimates and at
-their 95% upper limits; with one model only the fixed-items plan is identified. Why it reads logs
-this way: [docs/DESIGN.md](docs/DESIGN.md#inspect-logs).
+`--cell metadata:KEY` compare something else), and each log a run. Two logs of one model identify a
+run term; `--run upper` plans at its 95% upper limit. Scores `C`, `P`, `I`, `N` map to `1`, `0.5`,
+`0`, `0` as in Inspect; numbers and booleans are kept; dict-valued scorers use `--scorer name:key`.
+Scores in `[0, 1]` are shown in points and `--gap` is in points; other scores stay in their own
+units. Every excluded trial is counted (`errored`, `incomplete`, `unscored`, `superseded` retries,
+`not_crossed`). See [docs/DESIGN.md](docs/DESIGN.md#inspect-logs).
 
-`trialnoise eval` (absorbed from `evalnoise`) estimates multi-arm variance components directly
-from Inspect JSON/eval logs, `lm-eval` `samples_*.jsonl` files, or CSV/Parquet trial tables,
-with optional cluster bootstrap (`--bootstrap N`) and REML (`--reml`):
+### `trialnoise eval` and the Python API (absorbed from `evalnoise`)
+
+`trialnoise eval` reads `lm-eval` `samples_*.jsonl` files, Inspect `.json` logs (convert binary
+`.eval` first with `inspect log convert --to json`, or use `trialnoise inspect`), or `.csv`/`.jsonl`
+trial tables (`item`, `arm`, `score`, plus optional `run`, `repeat`, `cluster`):
 
 ```sh
 uv run trialnoise eval samples_gsm8k_*.jsonl --metric exact_match --bootstrap 500 --reml
+uv run trialnoise eval trials.csv --bootstrap 500 --reml
 uv run trialnoise eval trials.csv --json
 ```
 
-The same estimators, planner, and adapters are exported from `trialnoise` (`estimate`, `reml`,
-`bootstrap`, `plan`, `mde`, `tasks_needed`, `from_inspect`, `from_lm_eval`).
+All absorbed `evalnoise` estimators, adapters, and planning functions are re-exported directly from
+`trialnoise`:
+
+```python
+import trialnoise
+
+df = trialnoise.from_lm_eval(
+    [
+        "model_a/samples_gsm8k_2026-10-01T10-00-00.jsonl",
+        "model_b/samples_gsm8k_2026-10-01T10-00-00.jsonl",
+    ],
+    metric="exact_match",
+)
+est = trialnoise.estimate(df)
+boot = trialnoise.bootstrap(df, draws=500, seed=0)
+reml_est = trialnoise.reml(df)
+
+resolved = trialnoise.resolve(est.components, run=0.0)
+mde_val = trialnoise.mde(resolved, trialnoise.Design(tasks=150, runs=1, repeats=5))
+n_tasks = trialnoise.tasks_needed(resolved, target=0.03, repeats=5)
+```
+
+Exported API: `estimate`, `reml`, `bootstrap`, `resolve`, `se_difference`, `mde`, `power_at`,
+`tasks_needed`, `optimal_repeats`, `naive_false_positive_rate`, `plan`, `simulate`,
+`from_inspect`, `from_lm_eval`, `load_trials`, `read_table`, `to_trials`, `describe`,
+`Components`, `Design`, `Estimate`, `Bootstrap`, `Resolved`, `RunTerm`, `DataError`.
 
 ## Reproduce
 
-The committed tables in `results/v1` are enough to rerun the study.
+The committed tables in `results/v1` are enough to rerun the full study offline and verify
+byte-identical outputs. Rebuilding commands always write under the working directory, never into an
+installed wheel.
 
 ```sh
-uv sync --group dev
-uv run trialnoise fetch       # 224 MB, optional: pinned sources, hashes checked
-uv run trialnoise extract     # optional: rebuild the two trial tables
-uv run trialnoise study       # about 5 minutes
-uv run trialnoise validate    # about 2 minutes
-uv run trialnoise check       # every output byte-identical
-uv run trialnoise report      # write REPORT.md, the full write-up, from results/v1
+uv sync --group dev --extra inspect
+uv run trialnoise fetch       # 224 MB, optional: pinned sources, SHA-256 checked
+uv run trialnoise extract     # optional: rebuild trials.parquet and official.parquet
+uv run trialnoise study       # ~5 minutes: regenerate all CSV/JSON outputs in results/v1
+uv run trialnoise validate    # ~2 minutes: resumable Monte Carlo checks
+uv run trialnoise check       # verify every output and REPORT.md are byte-identical
+uv run trialnoise report      # regenerate REPORT.md and the README findings block
+uv run --with matplotlib python scripts/generate_figures.py  # regenerate docs/figures/*.png
 ```
 
-## Limits
+## Limitations
 
-Cells are submissions, not a sample. Variance on the probability scale depends on the pass rate.
-Task-level MDEs assume new tasks resemble these 89 and tasks are independent. The held-out check
-sits almost entirely in the high band. See [docs/DESIGN.md](docs/DESIGN.md).
+Cells are public submissions, not a random sample. Variance components on the probability scale
+depend on the pass rate (handled by stratification in the calculator). Task-level MDEs assume new
+tasks resemble these 89 and are independent. The held-out calibration sits mostly in the high band
+(232 of 252 pairs). Published replicate jobs may be curated, so unselected reruns or long-horizon
+provider drift could show larger run variance. See [docs/DESIGN.md](docs/DESIGN.md) and
+[REPORT.md](REPORT.md#limitations).
 
-## Licence
+## License
 
 MIT. Sources: `yoonholee/terminalbench-trajectories` and
 `harborframework/terminal-bench-2-leaderboard`, both Apache-2.0.

@@ -256,3 +256,20 @@ def test_reference_rows_cover_every_k_of_the_four_designs():
         assert r["sd_50"] <= r["sd_worst"] + 1e-12 and r["sd_90"] <= r["sd_worst"] + 1e-12
         assert (r["plugin_bias_50"] > 0) == (r["k"] >= 2)
         assert r["half_normal"] < r["half_guaranteed"]
+
+
+def test_plugin_truth_half_width_and_trials_needed_validate_inputs():
+    with pytest.raises(DataError, match="successes"):
+        pk.plugin(-1, 5, 2)
+    with pytest.raises(DataError, match="successes"):
+        pk.plugin(6, 5, 2)
+    with pytest.raises(DataError, match="metric"):
+        pk.truth(0.5, 2, "invalid")
+    with pytest.raises(DataError, match="k must be at least 1"):
+        pk.truth(0.5, 0)
+    with pytest.raises(DataError, match="non-empty"):
+        pk.half_width([])
+    with pytest.raises(DataError, match="alpha"):
+        pk.half_width([0.1], alpha=1.5)
+    with pytest.raises(DataError, match="positive"):
+        pk.trials_needed(2, math.nan, 89)

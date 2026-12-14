@@ -1,4 +1,4 @@
-"""Command line: `trialnoise components|power|pairs|passk|inspect`, and the rebuilding steps."""
+"""CLI: `trialnoise components|power|pairs|passk|inspect|eval`, and the rebuilding steps."""
 
 from __future__ import annotations
 
@@ -56,6 +56,10 @@ def _read_table(path: Path) -> pd.DataFrame:
 
 
 def cmd_components(args: argparse.Namespace) -> int:
+    if args.trials < 1:
+        raise DataError("--trials must be at least 1")
+    if args.bootstrap < 1:
+        raise DataError("--bootstrap must be at least 1")
     trials = _read_table(args.table)
     table = decompose.layout(trials)
     point = decompose.moments(table)
@@ -106,6 +110,8 @@ def cmd_pairs(args: argparse.Namespace) -> int:
             row.drop(["universe", "rank", "p_task_holm", "p_task_bh", "p_fixed_holm"]).to_string()
         )
         return 0
+    if args.top < 1:
+        raise DataError("--top must be at least 1")
     frame = pd.read_csv(args.results / "pairs.csv")
     frame = frame[frame["universe"] == args.universe].head(args.top)
     shown = ["rank", "upper", "lower", "gap", "se_task", "p_task_holm", "se_fixed", "p_fixed_holm"]
@@ -114,8 +120,11 @@ def cmd_pairs(args: argparse.Namespace) -> int:
 
 
 def cmd_passk(args: argparse.Namespace) -> int:
+    if args.k < 1:
+        raise DataError("--k must be at least 1")
     rows = passk.cell_rows(_read_table(args.table), args.k)
-    rows = rows[rows["k"] == args.k] if args.only else rows
+    if not rows.empty and args.only:
+        rows = rows[rows["k"] == args.k]
     if rows.empty:
         raise DataError(f"no cell has {args.k} trials on every task")
     shown = ["cell", "k", "tasks", "pow", "pow_lo", "pow_hi", "pow_plugin", "at", "at_lo", "at_hi"]
@@ -149,9 +158,10 @@ def _load_eval_files(args: argparse.Namespace) -> pd.DataFrame:
     if fmt == "auto":
         kinds = set()
         for path in files:
-            if path.name.startswith("samples_") and path.suffix == ".jsonl":
+            suffix = path.suffix.lower()
+            if path.name.startswith("samples_") and suffix == ".jsonl":
                 kinds.add("lm-eval")
-            elif path.suffix in (".json", ".eval"):
+            elif suffix in (".json", ".eval"):
                 kinds.add("inspect")
             else:
                 kinds.add("table")
@@ -201,6 +211,8 @@ def _jsonable(value: Any) -> Any:
 
 
 def cmd_eval(args: argparse.Namespace) -> int:
+    if args.bootstrap < 0 or (0 < args.bootstrap < 10):
+        raise DataError("--bootstrap must be 0 or at least 10")
     df = _load_eval_files(args)
     est = eval_components.estimate(df)
     boot = (
@@ -227,6 +239,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
         f"{counts['trials']} trials, {counts['items']} items ({counts['clusters']} clusters), "
         f"{counts['arms']} arm(s)"
     )
+    run_lo, run_hi = est.run_term.interval()
     for name in ("item", "item_arm", "run", "item_run", "within"):
         val = getattr(est.components, name)
         if name in est.components.absorbed:
@@ -234,7 +247,24 @@ def cmd_eval(args: argparse.Namespace) -> int:
         elif not math.isfinite(val):
             print(f"{name:10s} not identified")
         else:
-            print(f"{name:10s} {val:10.5g}  (SD {math.sqrt(max(val, 0.0)):.4g})")
+            line = f"{name:10s} {val:10.5g}  (SD {math.sqrt(max(val, 0.0)):.4g})"
+            if boot is not None:
+                lo, hi = boot.components[name]
+                if math.isfinite(lo) and math.isfinite(hi):
+                    line += f"  95% CI [{lo:.5g}, {hi:.5g}]"
+            elif name == "run" and math.isfinite(run_lo) and math.isfinite(run_hi):
+                line += f"  95% CI [{run_lo:.5g}, {run_hi:.5g}] ({est.run_term.df} df)"
+            print(line)
+    if reml_c is not None:
+        print("REML:")
+        for name in ("item", "item_arm", "run", "item_run", "within"):
+            val = getattr(reml_c, name)
+            if name in reml_c.absorbed:
+                print(f"  {name:10s} folded into {reml_c.absorbed[name]}")
+            elif not math.isfinite(val):
+                print(f"  {name:10s} not identified")
+            else:
+                print(f"  {name:10s} {val:10.5g}  (SD {math.sqrt(max(val, 0.0)):.4g})")
     return 0
 
 
@@ -351,7 +381,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--a", help="first cell of a chosen pair")
     p.add_argument("--b", help="second cell of a chosen pair")
 
-    p = add("passk", cmd_passk, "pass^k and pass@k per cell, with 95% intervals")
+    p = add("passk", cmd_passk, "pass^k and pass@k per cell, with 95%% intervals")
     p.add_argument("--table", type=Path, default=RESULTS / "trials.parquet")
     p.add_argument(
         "--k", type=int, default=5, help="largest k (each cell stops at its fewest trials)"

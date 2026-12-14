@@ -166,6 +166,8 @@ def calibrate(frame: pd.DataFrame, strata: dict[str, Any]) -> tuple[pd.DataFrame
                     "ratio": observed / predicted,
                 }
             )
+    if not rows:
+        raise DataError("no near pairs in held-out submissions")
     table = pd.DataFrame(rows)
     ratio = table["ratio"].to_numpy()
     summary: dict[str, Any] = {
@@ -218,6 +220,12 @@ def answer(
         raise DataError(f"unknown stratum {name}; choose from {sorted(planner['strata'])}")
     if run not in ("none", "upper"):
         raise DataError("run must be `none` or `upper`")
+    if tasks < 2:
+        raise DataError("tasks must be at least 2")
+    if trials < 1:
+        raise DataError("trials must be at least 1")
+    if gap is not None and not (math.isfinite(gap) and gap > 0):
+        raise DataError("gap must be a positive finite number")
     variance = planner["run"]["upper"] if run == "upper" else 0.0
     df = planner["run"]["df"] if run == "upper" else math.inf
     r = resolved(planner["strata"][name], target, variance, df)

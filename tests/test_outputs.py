@@ -28,8 +28,12 @@ def test_report_regenerates_byte_for_byte_from_the_committed_results():
 
 def test_readme_findings_are_rendered_from_the_committed_results():
     # The checkout's README: an installed package bundles the results but not the README.
-    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    root = Path(__file__).resolve().parents[1]
+    readme = (root / "README.md").read_text(encoding="utf-8")
     assert report.readme_findings(RESULTS) in readme
+    for img in re.findall(r"!\[[^\]]*\]\(([^)]+)\)", readme):
+        if not img.startswith(("http://", "https://")):
+            assert (root / img).is_file(), f"missing README figure: {img}"
 
 
 def test_readme_sync_refuses_a_readme_without_its_markers(tmp_path):
@@ -109,6 +113,34 @@ def test_a_cell_cannot_be_compared_with_itself(capsys):
     name = "terminus-2/gpt-5.3-codex"
     assert cli.main(["pairs", "--a", name, "--b", name]) == 2
     assert "same cell" in capsys.readouterr().err
+
+
+def test_cli_help_formats_without_error_for_top_and_every_subcommand():
+    p = cli.parser()
+    top_help = p.format_help()
+    assert "eval" in top_help
+    assert "95% intervals" in top_help
+    subparsers = p._subparsers._group_actions[0].choices
+    for name, sub in subparsers.items():
+        assert name in sub.format_help()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["power", "--tasks", "1"],
+        ["power", "--trials", "0"],
+        ["power", "--gap", "0"],
+        ["power", "--gap", "-3"],
+        ["components", "--bootstrap", "0"],
+        ["components", "--trials", "0"],
+        ["passk", "--k", "0"],
+        ["pairs", "--top", "0"],
+    ],
+)
+def test_cli_invalid_numeric_flags_fail_cleanly_with_exit_2(argv, capsys):
+    assert cli.main(argv) == 2
+    assert "error:" in capsys.readouterr().err
 
 
 def test_the_prose_refuses_data_it_was_not_written_for(tmp_path):

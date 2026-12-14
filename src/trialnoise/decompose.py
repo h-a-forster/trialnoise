@@ -110,6 +110,8 @@ def statistics(m: dict[str, float], k: int = 5) -> dict[str, float]:
     the mean of `k` trials; `icc_pair` is the same correlation with the task main effect removed,
     which is what a paired comparison of two cells can use.
     """
+    if k < 1:
+        raise DataError("k must be at least 1")
     total = sum(m[name] for name in TERMS)
     out = {f"share_{name}": m[name] / total for name in TERMS}
     between = m["task"] + m["task_cell"]
