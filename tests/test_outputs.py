@@ -28,8 +28,12 @@ def test_report_regenerates_byte_for_byte_from_the_committed_results():
 
 def test_readme_findings_are_rendered_from_the_committed_results():
     # The checkout's README: an installed package bundles the results but not the README.
-    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    root = Path(__file__).resolve().parents[1]
+    readme = (root / "README.md").read_text(encoding="utf-8")
     assert report.readme_findings(RESULTS) in readme
+    for img in re.findall(r"!\[[^\]]*\]\(([^)]+)\)", readme):
+        if not img.startswith(("http://", "https://")):
+            assert (root / img).is_file(), f"missing README figure: {img}"
 
 
 def test_readme_sync_refuses_a_readme_without_its_markers(tmp_path):

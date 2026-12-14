@@ -21,7 +21,9 @@ the committed results. A bug fix comes with a test that fails without it.
 ## Code
 
 - Validate inputs before writing, and fail with a clear `DataError` rather than dropping data.
-- Do not edit `src/trialnoise/_evalnoise/`; change evalnoise and copy it (see `VENDORED.md`).
+- `src/trialnoise/_evalnoise/` and `src/trialnoise/adapters.py` hold the absorbed `evalnoise` core
+  and are owned and maintained directly in `trialnoise` (see
+  `src/trialnoise/_evalnoise/VENDORED.md`).
 - A change that moves a result regenerates `results/v1` and `report.sha256` in the same commit, with
   a new `results/v<n>` if the data or a frozen definition changes.
 - Put change notes in `docs/release-notes-<version>.md`.
