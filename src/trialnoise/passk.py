@@ -42,7 +42,12 @@ def _check(n: int, k: int, metric: str) -> None:
 
 def rate(p: Rate) -> Fraction:
     """p as an exact fraction; a float is read as its decimal text, so 0.8 is 4/5."""
-    q = Fraction(repr(p)) if isinstance(p, float) else Fraction(p)
+    if isinstance(p, float) and not math.isfinite(p):
+        raise DataError(f"a success probability lies in [0, 1], not {p!r}")
+    try:
+        q = Fraction(repr(p)) if isinstance(p, float) else Fraction(p)
+    except (TypeError, ValueError, ZeroDivisionError):
+        raise DataError(f"a success probability lies in [0, 1], not {p!r}") from None
     if not 0 <= q <= 1:
         raise DataError(f"a success probability lies in [0, 1], not {p}")
     return q
@@ -77,6 +82,8 @@ def truth(p: Rate, k: int, metric: str = POW) -> Fraction:
 
 
 def binomial(n: int, p: Rate) -> list[Fraction]:
+    if n < 0:
+        raise DataError(f"n must be non-negative, not {n}")
     q = rate(p)
     return [math.comb(n, c) * q**c * (1 - q) ** (n - c) for c in range(n + 1)]
 
@@ -88,6 +95,7 @@ def law(
     n: int, k: int, p: Rate, metric: str = POW, estimator: Estimator = estimate
 ) -> dict[Fraction, Fraction]:
     """The exact law of an estimator on one task: value -> probability, in order of value."""
+    _check(n, k, metric)
     out: dict[Fraction, Fraction] = {}
     for c, mass in enumerate(binomial(n, p)):
         if mass:
@@ -98,6 +106,8 @@ def law(
 
 def moments(dist: dict[Fraction, Fraction]) -> tuple[Fraction, Fraction]:
     """Mean and variance of a law."""
+    if not dist:
+        raise DataError("law must be non-empty")
     mean = sum((v * m for v, m in dist.items()), Fraction(0))
     return mean, sum((v * v * m for v, m in dist.items()), Fraction(0)) - mean**2
 
@@ -142,29 +152,34 @@ def variance_estimate(c: int, n: int, k: int, metric: str = POW) -> Fraction:
 def worst_variance(n: int, k: int) -> tuple[float, float]:
     """The largest one-task variance over p, and the pass^k p that attains it (pass@k: 1 - p).
 
-    Found numerically (a 2,001-point grid, then a bounded search between its neighbours).
+    Found numerically in u = p^k space (a 2,001-point grid, then a bounded search between its
+    neighbours) so extreme k never underflows the peak near p = 1.
     """
     _check(n, k, POW)
+    if k == n:
+        return 0.25, float(0.5 ** (1.0 / k))
     weights = [
-        (2 * k - j, math.comb(k, j) * math.comb(n - k, k - j) / math.comb(n, k))
+        (2.0 - j / k, math.comb(k, j) * math.comb(n - k, k - j) / math.comb(n, k))
         for j in range(max(1, 2 * k - n), k + 1)
     ]
 
-    def value(p: Any) -> Any:
-        return sum(w * (p**power - p ** (2 * k)) for power, w in weights)
+    def value(u: Any) -> Any:
+        return sum(w * (u**power - u * u) for power, w in weights)
 
     grid = np.linspace(0.0, 1.0, 2001)
     values = value(grid)
     i = int(np.argmax(values))
     found = optimize.minimize_scalar(
-        lambda p: -value(p),
+        lambda u: -value(u),
         bounds=(grid[max(i - 1, 0)], grid[min(i + 1, 2000)]),
         method="bounded",
         options={"xatol": 1e-12},
     )
     if -found.fun >= values[i]:
-        return float(-found.fun), float(found.x)
-    return float(values[i]), float(grid[i])
+        best_v, best_u = float(-found.fun), float(found.x)
+    else:
+        best_v, best_u = float(values[i]), float(grid[i])
+    return best_v, float(best_u ** (1.0 / k))
 
 
 def task_interval(
@@ -177,11 +192,21 @@ def task_interval(
     """
     if metric not in METRICS or k < 1 or not 0 <= c <= n or n < 1:
         raise DataError(f"{c} successes in {n} trials at k={k}, {metric}")
+    if not 0 < alpha < 1:
+        raise DataError(f"alpha must lie in (0, 1), not {alpha}")
     lo = 0.0 if c == 0 else float(stats.beta.ppf(alpha / 2, c, n - c + 1))
     hi = 1.0 if c == n else float(stats.beta.ppf(1 - alpha / 2, c + 1, n - c))
     if metric == POW:
         return lo**k, hi**k
-    return 1 - (1 - lo) ** k, 1 - (1 - hi) ** k
+
+    def at_bound(p: float) -> float:
+        if p <= 0.0:
+            return 0.0
+        if p >= 1.0:
+            return 1.0
+        return -math.expm1(k * math.log1p(-p))
+
+    return at_bound(lo), at_bound(hi)
 
 
 def benchmark_law(
@@ -206,6 +231,8 @@ def benchmark_law(
 
 def coverage(dist: dict[Fraction, Fraction], centre: Fraction, half: float) -> Fraction:
     """The probability that an estimate with law `dist` lands within `half` of `centre`."""
+    if math.isnan(half) or half < 0:
+        raise DataError(f"half must be non-negative, not {half}")
     return sum((m for v, m in dist.items() if abs(v - centre) <= half), Fraction(0))
 
 
@@ -222,7 +249,10 @@ def half_width(variances: Sequence[float], alpha: float = 0.05, kind: str = "nor
         raise DataError("variances must be non-empty")
     if not 0 < alpha < 1:
         raise DataError(f"alpha must lie in (0, 1), not {alpha}")
-    t, total = len(variances), float(sum(variances))
+    vals = [float(v) for v in variances]
+    if any(not (math.isfinite(v) and v >= 0) for v in vals):
+        raise DataError("variances must be finite and non-negative")
+    t, total = len(vals), sum(vals)
     if kind == "normal":
         return float(stats.norm.ppf(1 - alpha / 2)) * math.sqrt(total) / t
     log = math.log(2 / alpha)
@@ -232,7 +262,12 @@ def half_width(variances: Sequence[float], alpha: float = 0.05, kind: str = "nor
 
 def guaranteed_floor(tasks: int, alpha: float = 0.05) -> float:
     """The guaranteed half-width at zero variance: no number of trials goes below it."""
-    return 2 * math.log(2 / alpha) / (3 * tasks)
+    if tasks < 1:
+        raise DataError(f"tasks must be at least 1, not {tasks}")
+    if not 0 < alpha < 1:
+        raise DataError(f"alpha must lie in (0, 1), not {alpha}")
+    log = math.log(2 / alpha)
+    return min(2 * log / (3 * tasks), math.sqrt(log / (2 * tasks)))
 
 
 def trials_needed(
@@ -252,8 +287,22 @@ def trials_needed(
     fits is the answer. For tasks like these rather than these tasks, the spread between tasks is
     added and no number of trials removes it.
     """
+    if k < 1:
+        raise DataError(f"k must be at least 1, not {k}")
     if not (math.isfinite(width) and width > 0) or tasks < 1:
         raise DataError("width and tasks must be positive")
+    if max_trials < 1:
+        raise DataError(f"max_trials must be at least 1, not {max_trials}")
+    if metric not in METRICS:
+        raise DataError(f"metric is one of {METRICS}, not {metric!r}")
+    if kind not in KINDS:
+        raise DataError(f"kind is one of {KINDS}, not {kind!r}")
+    if not 0 < alpha < 1:
+        raise DataError(f"alpha must lie in (0, 1), not {alpha}")
+    if p is not None:
+        rate(p)
+    if kind == "guaranteed" and 2 * guaranteed_floor(tasks, alpha) > width:
+        return None
     for n in range(k, max_trials + 1):
         v = worst_variance(n, k)[0] if p is None else float(variance(n, k, p, metric))
         if 2 * half_width([v] * tasks, alpha, kind) <= width:
@@ -272,7 +321,16 @@ def benchmark(
     the unbiased one-task variance estimates, and exists only when every task has 2k <= n.
     `guaranteed` is the fixed-tasks interval of `half_width` at each task's worst-case variance.
     """
+    if metric not in METRICS:
+        raise DataError(f"metric is one of {METRICS}, not {metric!r}")
+    if k < 1:
+        raise DataError(f"k must be at least 1, not {k}")
+    if not 0 < alpha < 1:
+        raise DataError(f"alpha must lie in (0, 1), not {alpha}")
     counts = list(counts)
+    for c, n in counts:
+        if n < 0 or not 0 <= c <= n:
+            raise DataError(f"{c} successes in {n} trials")
     used = [(c, n) for c, n in counts if n >= k]
     if len(used) < 2:
         raise DataError(f"fewer than two tasks have at least k={k} trials")
@@ -331,6 +389,8 @@ def successes(trials: pd.DataFrame) -> pd.DataFrame:
     missing = {"cell", "task", "reward"} - set(trials.columns)
     if missing:
         raise DataError(f"missing columns {sorted(missing)}")
+    if trials[["cell", "task"]].isna().any().any():
+        raise DataError("missing cell or task")
     won = trials.assign(won=trials["reward"] >= 1)
     out = won.groupby(["cell", "task"], sort=True)["won"].agg(c="sum", n="size").reset_index()
     return out.astype({"c": int, "n": int})
@@ -342,6 +402,8 @@ def cell_rows(trials: pd.DataFrame, max_k: int, alpha: float = 0.05) -> pd.DataF
     So every row scores all of the cell's tasks; k stops at `max_k`. `_half` is the half-width of
     the interval for tasks like these, `_sure` the guaranteed one for these tasks (`benchmark`).
     """
+    if max_k < 1:
+        raise DataError(f"max_k must be at least 1, not {max_k}")
     rows = []
     for cell, group in successes(trials).groupby("cell", sort=True):
         counts = list(zip(group["c"], group["n"], strict=True))

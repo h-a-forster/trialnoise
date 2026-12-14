@@ -177,22 +177,33 @@ class _Coded:
     """Integer-coded trial table with per-cell sufficient statistics."""
 
     def __init__(self, df: pd.DataFrame, arms: Sequence[str] | None = None) -> None:
+        required = ("item", "arm", "run", "cluster", "score")
+        missing_cols = [c for c in required if c not in df.columns]
+        if missing_cols:
+            raise DataError(f"missing column(s): {', '.join(missing_cols)}")
         if arms is not None:
+            if len(set(arms)) != len(arms):
+                raise DataError("duplicate arm(s) in arms")
             missing = sorted(set(arms) - set(df["arm"]))
             if missing:
                 raise DataError(f"arm(s) not in data: {', '.join(missing)}")
             df = df[df["arm"].isin(list(arms))]
         if len(df) == 0:
             raise DataError("no trials")
+        for col in ("item", "arm", "run", "cluster"):
+            if df[col].isna().any():
+                raise DataError(f"{col}: missing value(s)")
+        self.y = df["score"].to_numpy(dtype=float)
+        if not np.all(np.isfinite(self.y)):
+            raise DataError("score: non-finite value(s)")
         self.arm_names = list(arms) if arms is not None else sorted(df["arm"].unique())
         arm_index = {a: j for j, a in enumerate(self.arm_names)}
         self.a = df["arm"].map(arm_index).to_numpy()
         self.item_codes, self.item_names = pd.factorize(df["item"], sort=True)
-        runs = df["arm"] + "\x1f" + df["run"]
+        runs = df["arm"].astype(str) + "\x1f" + df["run"].astype(str)
         self.run_codes, run_names = pd.factorize(runs, sort=True)
         self.run_arm = np.array([arm_index[n.split("\x1f")[0]] for n in run_names])
         self.cluster_codes, _ = pd.factorize(df["cluster"], sort=True)
-        self.y = df["score"].to_numpy(dtype=float)
         self.n_items = len(self.item_names)
         self.n_runs = len(run_names)
         self.n_clusters = int(self.cluster_codes.max()) + 1
@@ -456,8 +467,14 @@ def bootstrap(
     """
     if draws < 10:
         raise ValueError("draws must be at least 10")
+    if not 0 < level < 1:
+        raise ValueError("level must be between 0 and 1")
     coded = _Coded(df, arms)
     pairs = list(pairs)
+    known = set(coded.arm_names)
+    for left, right in pairs:
+        if left not in known or right not in known:
+            raise DataError(f"pair {left} - {right}: arm not in data")
     rng = np.random.default_rng(seed)
     rows_by_cluster = pd.Series(np.arange(len(coded.y))).groupby(coded.cluster_codes).indices
     cluster_rows = [rows_by_cluster[c] for c in range(coded.n_clusters)]

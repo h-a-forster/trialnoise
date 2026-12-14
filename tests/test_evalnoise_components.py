@@ -240,3 +240,76 @@ def test_estimates_do_not_depend_on_the_score_offset():
     shifted = estimate(df.assign(score=df["score"] + 1e8)).components
     for name in ("item", "item_arm", "run", "item_run", "within"):
         assert getattr(shifted, name) == pytest.approx(getattr(base, name), rel=1e-3), name
+
+
+def test_estimate_reml_and_bootstrap_reject_nan_missing_arms_and_single_task():
+    from trialnoise._evalnoise.data import DataError
+
+    df = simulate(TRUE, tasks=4, arms=2, repeats=2, seed=0)
+    df_nan = df.copy()
+    df_nan.loc[0, "score"] = math.nan
+    with pytest.raises(DataError, match="non-finite"):
+        estimate(df_nan)
+    with pytest.raises(DataError, match="non-finite"):
+        reml(df_nan)
+
+    with pytest.raises(DataError, match="not in data"):
+        reml(df, arms=["arm0", "missing"])
+    with pytest.raises(DataError, match="duplicate"):
+        estimate(df, arms=["arm0", "arm0"])
+    with pytest.raises(DataError, match="duplicate"):
+        reml(df, arms=["arm0", "arm0"])
+
+    # Single-task panels (1 row or 1 item across arms) are rejected by both estimators.
+    with pytest.raises(DataError, match="fewer than 2 items"):
+        reml(df.iloc[:1])
+    with pytest.raises(DataError, match="fewer than 2 items"):
+        reml(df[df["item"] == "t0"])
+
+    with pytest.raises(ValueError, match="level"):
+        bootstrap(df, draws=10, level=1.5)
+    with pytest.raises(DataError, match="arm not in data"):
+        bootstrap(df, pairs=[("arm0", "missing")], draws=10)
+
+
+def test_estimate_and_reml_agree_on_degenerate_zero_variance_and_disconnected_runs():
+    # Zero variance within arms, with a large fixed arm offset.
+    rows = [
+        {
+            "item": f"t{i}",
+            "arm": f"arm{a}",
+            "run": "r0",
+            "repeat": k,
+            "cluster": f"t{i}",
+            "score": 100.0 * a,
+        }
+        for a in range(2)
+        for i in range(5)
+        for k in range(2)
+    ]
+    df_const = pd.DataFrame(rows)
+    est_c = estimate(df_const).components
+    reml_c = reml(df_const)
+    assert est_c.item == 0.0 and est_c.item_arm == 0.0 and est_c.within == 0.0
+    assert reml_c.item == 0.0 and reml_c.item_arm == 0.0 and reml_c.within == 0.0
+    assert reml_c.absorbed == est_c.absorbed
+
+    # Disconnected runs (no item appears in >= 2 runs): run and item_run are not identified.
+    rows_disc = [
+        {
+            "item": f"t{i}",
+            "arm": "arm0",
+            "run": "r0" if i < 3 else "r1",
+            "repeat": 0,
+            "cluster": f"t{i}",
+            "score": float(i),
+        }
+        for i in range(6)
+    ]
+    df_disc = pd.DataFrame(rows_disc)
+    est_d = estimate(df_disc).components
+    reml_d = reml(df_disc)
+    assert math.isnan(est_d.run) and math.isnan(reml_d.run)
+    assert math.isnan(est_d.item_run) and math.isnan(reml_d.item_run)
+    assert reml_d.item == pytest.approx(est_d.item)
+    assert reml_d.absorbed == est_d.absorbed

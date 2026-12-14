@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 from scipy import linalg, optimize
 
-from trialnoise._evalnoise.components import NAN, Components
+from trialnoise._evalnoise.components import NAN, Components, RunTerm, _cells, _run_fit
 from trialnoise._evalnoise.data import DataError
 
 MAX_TRIALS = 6000
@@ -31,20 +31,45 @@ def _joined(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 def reml(df: pd.DataFrame, arms: Sequence[str] | None = None) -> Components:
     """REML point estimates (not bootstrapped)."""
+    required = ("item", "arm", "run", "score")
+    missing_cols = [c for c in required if c not in df.columns]
+    if missing_cols:
+        raise DataError(f"missing column(s): {', '.join(missing_cols)}")
     if arms is not None:
+        if len(set(arms)) != len(arms):
+            raise DataError("duplicate arm(s) in arms")
+        missing = sorted(set(arms) - set(df["arm"]))
+        if missing:
+            raise DataError(f"arm(s) not in data: {', '.join(missing)}")
         df = df[df["arm"].isin(list(arms))]
     n = len(df)
     if n == 0:
         raise DataError("no trials")
     if n > MAX_TRIALS:
         raise DataError(f"{n} trials: the dense REML cross-check is limited to {MAX_TRIALS}")
+    for col in ("item", "arm", "run"):
+        if df[col].isna().any():
+            raise DataError(f"{col}: missing value(s)")
     y = df["score"].to_numpy(float)
+    if not np.all(np.isfinite(y)):
+        raise DataError("score: non-finite value(s)")
     arm = df["arm"].astype(str).to_numpy()
     item = df["item"].astype(str).to_numpy()
+    if len(np.unique(item)) < 2:
+        raise DataError("fewer than 2 items")
     run = _joined(arm, df["run"].astype(str).to_numpy())
     n_arms = len(np.unique(arm))
-    runs_per_arm = pd.Series(run).groupby(arm).nunique()
-    has_runs = bool((runs_per_arm >= 2).any())
+    arm_codes = pd.factorize(arm, sort=True)[0]
+    item_codes = pd.factorize(item, sort=True)[0]
+    run_codes = pd.factorize(run, sort=True)[0]
+    ca, ci, cr, _, cm, _ = _cells(arm_codes, item_codes, run_codes, y)
+    run_terms = []
+    for a in range(n_arms):
+        sel = ca == a
+        if len(np.unique(cr[sel])) >= 2:
+            ss, dfr, k, rss, dfe, _, _ = _run_fit(ci[sel], cr[sel], cm[sel])
+            run_terms.append(RunTerm(ss, dfr, k, rss, dfe))
+    has_runs = RunTerm.pool(run_terms).identified()
     cell = _joined(run, item)
     has_reps = len(np.unique(cell)) < n
 
@@ -62,13 +87,17 @@ def reml(df: pd.DataFrame, arms: Sequence[str] | None = None) -> Components:
     if has_runs and has_reps:
         factors["item_run"] = _joined(item, run)
     names = list(factors)
-    codes = [pd.factorize(factors[k])[0] for k in names]
-    zz = [c[:, None] == c[None, :] for c in codes]
-    x = pd.get_dummies(arm).to_numpy(float) if n_arms > 1 else np.ones((n, 1))
-
-    fit = _maximise(y, x, codes, zz)
-    est = dict(zip(names, fit[:-1], strict=True))
-    resid = float(fit[-1])
+    y_res = y - pd.Series(y).groupby(arm).transform("mean").to_numpy()
+    if float(np.var(y_res)) == 0.0:
+        est = dict.fromkeys(names, 0.0)
+        resid = 0.0
+    else:
+        codes = [pd.factorize(factors[k])[0] for k in names]
+        zz = [c[:, None] == c[None, :] for c in codes]
+        x = pd.get_dummies(arm).to_numpy(float) if n_arms > 1 else np.ones((n, 1))
+        fit = _maximise(y, x, codes, zz, scale=float(np.var(y_res)))
+        est = dict(zip(names, fit[:-1], strict=True))
+        resid = float(fit[-1])
 
     item_v = est.get("item", NAN)
     item_arm = est.get("item_arm", NAN)
@@ -99,10 +128,15 @@ def reml(df: pd.DataFrame, arms: Sequence[str] | None = None) -> Components:
 
 
 def _maximise(
-    y: np.ndarray, x: np.ndarray, codes: list[np.ndarray], zz: list[np.ndarray]
+    y: np.ndarray,
+    x: np.ndarray,
+    codes: list[np.ndarray],
+    zz: list[np.ndarray],
+    *,
+    scale: float | None = None,
 ) -> np.ndarray:
     n = len(y)
-    scale = float(np.var(y)) or 1.0
+    scale = (float(np.var(y)) if scale is None else scale) or 1.0
     yz = y / np.sqrt(scale)
     eye = np.eye(n)
 

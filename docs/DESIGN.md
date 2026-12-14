@@ -74,9 +74,10 @@ logistic-normal model whose probability-scale components match the fit.
 
 ### Estimators
 
-- **Moments.** evalnoise's two-way ANOVA on equally weighted task means (vendored; a test holds the
-  matrix version here to it), plus `cell = (MS_cell - MS_inter) / T`, which evalnoise omits because
-  it treats arms as fixed. Negative estimates are kept in intervals.
+- **Moments.** evalnoise's two-way ANOVA on equally weighted task means (absorbed in
+  `trialnoise._evalnoise`; a test holds the matrix version here to it), plus
+  `cell = (MS_cell - MS_inter) / T`, which evalnoise omits because it treats arms as fixed.
+  Negative estimates are kept in intervals.
 - **REML.** statsmodels MixedLM with crossed task and cell effects on the cell x task means. The
   residual holds task x cell plus trial noise over `k`, so the moment noise term is subtracted.
 - **Pair strata.** For cells `a` and `b`, `sigma2_ab = (var(d_t) - noise_a - noise_b) / 2`, with
@@ -98,8 +99,8 @@ logistic-normal model whose probability-scale components match the fit.
 - **Crossed.** MixedLM on the scores with crossed model and scaffold effects. Its residual, less
   `noise`, bounds model x scaffold plus any one-off submission effect.
 - **Run.** Each job is a run. Henderson III within each submission with at least two jobs on 80 or
-  more tasks (vendored `RunTerm`), pooled, with the Burdick-Graybill interval. Submissions named by
-  the organisers and copied jobs are excluded.
+  more tasks (`RunTerm` in `trialnoise._evalnoise`), pooled, with the Burdick-Graybill interval.
+  Submissions named by the organisers and copied jobs are excluded.
 
 ### Intervals
 

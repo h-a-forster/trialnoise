@@ -75,12 +75,12 @@ def from_inspect(
             log = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise DataError(f"{path.name}: {exc}") from None
-        if not isinstance(log, dict) or "eval" not in log:
+        if not isinstance(log, dict) or not isinstance(log.get("eval"), dict):
             raise DataError(f"{path.name}: not an Inspect log (no 'eval' field)")
         if log.get("status") not in (None, "success"):
             raise DataError(f"{path.name}: log status is {log.get('status')!r}, not 'success'")
         samples = log.get("samples")
-        if not samples:
+        if not isinstance(samples, list) or not samples:
             raise DataError(f"{path.name}: no samples in the log")
         ev = log["eval"]
         task = str(ev.get("task", ""))
@@ -90,6 +90,10 @@ def from_inspect(
         if not label:
             raise DataError(f"{path.name}: no model in the log; pass an arm label")
         for s in samples:
+            if not isinstance(s, dict):
+                raise DataError(f"{path.name}: expected a JSON object per sample")
+            if s.get("id") is None:
+                raise DataError(f"{path.name}: sample missing 'id'")
             where = f"{path.name}: sample {s.get('id')!r} epoch {s.get('epoch')}"
             scores = s.get("scores") or {}
             if not scores:
@@ -109,13 +113,20 @@ def from_inspect(
                 if metric is None or metric not in value:
                     raise DataError(f"{where}: score has keys {sorted(value)}; pick a metric")
                 value = value[metric]
+            raw_epoch = s.get("epoch")
+            try:
+                epoch = int(1 if raw_epoch is None else raw_epoch)
+            except (TypeError, ValueError):
+                raise DataError(f"{where}: invalid epoch {raw_epoch!r}") from None
+            if epoch < 1:
+                raise DataError(f"{where}: epoch must be at least 1, not {epoch}")
             rows.append(
                 {
                     "task": task,
                     "item": str(s.get("id")),
                     "arm": label,
                     "run": run,
-                    "repeat": int(s.get("epoch") or 1) - 1,
+                    "repeat": epoch - 1,
                     "score": _number(value, where),
                 }
             )
@@ -161,6 +172,9 @@ def from_lm_eval(
             docs = [json.loads(ln) for ln in lines]
         except json.JSONDecodeError as exc:
             raise DataError(f"{path.name}: invalid JSON ({exc.msg})") from None
+        for d in docs:
+            if not isinstance(d, dict):
+                raise DataError(f"{path.name}: expected a JSON object per line")
         filters = {str(d.get("filter")) for d in docs}
         if filter_name is None and len(filters) > 1:
             raise DataError(f"{path.name}: several filters {sorted(filters)}; pick one")
@@ -168,7 +182,7 @@ def from_lm_eval(
             if filter_name is not None and str(d.get("filter")) != filter_name:
                 continue
             where = f"{path.name}: doc {d.get('doc_id')}"
-            if "doc_id" not in d:
+            if d.get("doc_id") is None:
                 raise DataError(f"{where}: no doc_id")
             name = metric
             if name is None:
