@@ -135,3 +135,36 @@ def test_cli_eval_subcommand_lm_eval_and_json(tmp_path, capsys):
     assert payload["counts"]["arms"] == 2
     assert payload["counts"]["items"] == 6
     assert set(payload["arm_means"]) == {"arm_a", "arm_b"}
+
+
+def test_cli_eval_text_output_includes_bootstrap_and_reml(tmp_path, capsys):
+    df = trialnoise.simulate(
+        trialnoise.Components(item=2.0, item_arm=0.5, run=0.0, item_run=0.0, within=1.0),
+        tasks=12,
+        arms=2,
+        repeats=2,
+        seed=0,
+    )
+    csv_path = tmp_path / "trials.csv"
+    df.to_csv(csv_path, index=False)
+    assert cli.main(["eval", str(csv_path), "--bootstrap", "20", "--reml"]) == 0
+    out = capsys.readouterr().out
+    assert "95% CI [" in out
+    assert "REML:" in out
+    assert cli.main(["eval", str(csv_path), "--bootstrap", "5"]) == 2
+    assert "error:" in capsys.readouterr().err
+
+
+def test_lm_eval_relative_cwd_filename_and_missing_file(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    model_dir = tmp_path / "my_model"
+    docs = [
+        {"doc_id": i, "filter": "none", "metrics": ["acc"], "acc": float(i % 2)} for i in range(4)
+    ]
+    _samples(model_dir / "samples_arc_2026-10-01T10-00-00.jsonl", docs)
+    monkeypatch.chdir(model_dir)
+    df = from_lm_eval([Path("samples_arc_2026-10-01T10-00-00.jsonl")])
+    assert set(df["arm"]) == {"my_model"}
+    with pytest.raises(DataError, match="samples_missing"):
+        from_lm_eval([Path("samples_missing_2026-10-01T10-00-00.jsonl")])

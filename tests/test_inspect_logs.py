@@ -230,3 +230,25 @@ def test_cli_refuses_missing_logs_and_unknown_cells(logs, tmp_path, capsys):
     argv = ["inspect", str(logs / "main"), "--scorer", "coin", "--gap", "5"]
     assert cli.main([*argv, "--cell", "metadata:arm"]) == 2
     assert "no key 'arm'" in capsys.readouterr().err
+
+
+def test_log_files_keeps_identical_basenames_in_different_subdirectories(logs, tmp_path):
+    import shutil
+
+    src = next((logs / "main").glob("*.json"))
+    sub_a, sub_b = tmp_path / "sub_a", tmp_path / "sub_b"
+    sub_a.mkdir()
+    sub_b.mkdir()
+    shutil.copy2(src, sub_a / src.name)
+    shutil.copy2(src, sub_b / src.name)
+    found = il.log_files([tmp_path])
+    assert len(found) == 2
+    assert {os.path.dirname(p) for p in found} == {str(sub_a), str(sub_b)}
+
+
+def test_analyse_rejects_nonpositive_trials_or_bootstrap(logs):
+    r = il.read([logs / "main"], scorer="coin")
+    with pytest.raises(DataError, match="trials per item"):
+        il.analyse(r, gap=0.1, k=0)
+    with pytest.raises(DataError, match="bootstrap"):
+        il.analyse(r, gap=0.1, bootstrap=0)

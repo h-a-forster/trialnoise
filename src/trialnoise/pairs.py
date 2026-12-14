@@ -91,7 +91,9 @@ def all_pairs(table: Layout, subset: list[int] | None = None) -> dict[str, float
     var_d = pair_matrices(table)[0][np.ix_(keep, keep)]
     upper = np.triu_indices(len(keep), 1)
     gap = np.abs(score[:, None] - score[None, :])[upper]
-    p = 2 * stats.t.sf(gap / np.sqrt(var_d[upper] / t), t - 1)
+    se = np.sqrt(var_d[upper] / t)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        p = np.where(se > 0, 2 * stats.t.sf(gap / se, t - 1), np.where(gap == 0, 1.0, 0.0))
     holm, bh = adjust(p, "holm") < 0.05, adjust(p, "fdr_bh") < 0.05
     return {
         "pairs": len(p),

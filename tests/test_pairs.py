@@ -95,3 +95,11 @@ def test_simulated_board_resamples_tasks_for_a_longer_benchmark():
     out = pr.simulate_board(truth, ["a", "b"], trials=5, tasks=200, reps=50, seed=2)
     assert out["tasks"] == 200
     assert out["adjacent_all"] < 0.2
+
+
+def test_all_pairs_handles_zero_noise_pairs_without_nan():
+    table = _table([[5, 5, 5, 5], [5, 5, 5, 5], [0, 0, 0, 0]])
+    out = pr.all_pairs(table)
+    assert out["pairs"] == 3
+    assert out["holm"] == 2
+    assert out["smallest_gap_holm"] == pytest.approx(1.0)

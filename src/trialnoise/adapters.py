@@ -65,10 +65,11 @@ def from_inspect(
     skipped = 0
     tasks: set[str] = set()
     for path in map(Path, paths):
-        if path.suffix == ".eval":
+        if path.suffix.lower() == ".eval":
             raise DataError(
-                f"{path.name}: binary .eval logs are not supported; run "
-                "'inspect log convert --to json' first"
+                f"{path.name}: binary .eval logs are not supported by `from_inspect`; run "
+                "'inspect log convert --to json' first (or use `trialnoise inspect` with the "
+                "`inspect` extra)"
             )
         try:
             log = json.loads(path.read_text(encoding="utf-8"))
@@ -150,8 +151,12 @@ def from_lm_eval(
         if not m:
             raise DataError(f"{path.name}: expected a samples_<task>_<date>.jsonl file")
         task, run = m["task"], m["date"]
-        label = arm or path.parent.name
-        lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        label = arm or path.parent.name or path.resolve().parent.name
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise DataError(f"{path.name}: {exc}") from None
+        lines = [ln for ln in text.splitlines() if ln.strip()]
         try:
             docs = [json.loads(ln) for ln in lines]
         except json.JSONDecodeError as exc:

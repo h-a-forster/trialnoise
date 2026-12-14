@@ -61,11 +61,17 @@ def estimate(c: int, n: int, k: int, metric: str = POW) -> Fraction:
 def plugin(c: int, n: int, k: int, metric: str = POW) -> Fraction:
     """The plug-in estimator, (c/n)^k or 1 - (1 - c/n)^k: biased for k >= 2."""
     _check(n, k, metric)
+    if not 0 <= c <= n:
+        raise DataError(f"{c} successes in {n} trials")
     share = Fraction(c, n)
     return share**k if metric == POW else 1 - (1 - share) ** k
 
 
 def truth(p: Rate, k: int, metric: str = POW) -> Fraction:
+    if metric not in METRICS:
+        raise DataError(f"metric is one of {METRICS}, not {metric!r}")
+    if k < 1:
+        raise DataError(f"k must be at least 1, not {k}")
     q = rate(p)
     return q**k if metric == POW else 1 - (1 - q) ** k
 
@@ -212,6 +218,10 @@ def half_width(variances: Sequence[float], alpha: float = 0.05, kind: str = "nor
     """
     if kind not in KINDS:
         raise DataError(f"kind is one of {KINDS}, not {kind!r}")
+    if not variances:
+        raise DataError("variances must be non-empty")
+    if not 0 < alpha < 1:
+        raise DataError(f"alpha must lie in (0, 1), not {alpha}")
     t, total = len(variances), float(sum(variances))
     if kind == "normal":
         return float(stats.norm.ppf(1 - alpha / 2)) * math.sqrt(total) / t
@@ -242,7 +252,7 @@ def trials_needed(
     fits is the answer. For tasks like these rather than these tasks, the spread between tasks is
     added and no number of trials removes it.
     """
-    if width <= 0 or tasks < 1:
+    if not (math.isfinite(width) and width > 0) or tasks < 1:
         raise DataError("width and tasks must be positive")
     for n in range(k, max_trials + 1):
         v = worst_variance(n, k)[0] if p is None else float(variance(n, k, p, metric))

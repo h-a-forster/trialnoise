@@ -19,6 +19,7 @@ Every trial that does not reach the table is counted under a reason:
 from __future__ import annotations
 
 import math
+import urllib.parse
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -76,12 +77,25 @@ def log_files(paths: Iterable[Path | str]) -> list[str]:
     for path in map(Path, paths):
         if path.is_dir():
             # Inspect names logs by URI, which drops the drive letter on some Windows setups;
-            # keep its choice of files but read them from local paths.
-            local = {f.name: f for f in path.rglob("*") if f.suffix in (".eval", ".json")}
-            found = [
-                str(local[info.name.replace("\\", "/").rsplit("/", 1)[-1]])
-                for info in log.list_eval_logs(str(path), recursive=True)
-            ]
+            # keep its choice of files but match by longest relative path suffix so identical
+            # basenames in different subdirectories never collide.
+            local = sorted(
+                (
+                    (f.relative_to(path).as_posix(), f)
+                    for f in path.rglob("*")
+                    if f.suffix.lower() in (".eval", ".json")
+                ),
+                key=lambda item: (-len(item[0]), item[0]),
+            )
+            found = []
+            for info in log.list_eval_logs(str(path), recursive=True):
+                uri = urllib.parse.unquote(info.name).replace("\\", "/")
+                match = next(
+                    (f for rel, f in local if uri == rel or uri.endswith(f"/{rel}")),
+                    None,
+                )
+                if match is not None:
+                    found.append(str(match))
             if not found:
                 raise DataError(f"{path}: no Inspect logs (.eval or .json) in this folder")
             out += sorted(found)
@@ -150,6 +164,7 @@ def read_samples(files: Sequence[str], cell: str = "model") -> pd.DataFrame:
             "run": str(header.eval.task_id),
             "created": str(header.eval.created),
             "log": Path(path).name,
+            "log_path": path,
             "status": str(header.status),
             "inspect_task": str(header.eval.task),
         }
@@ -192,9 +207,11 @@ def read(
     excluded: Counter[str] = Counter()
 
     # Retries: one copy per sample epoch of a log's task_id, scored copies first, newest log.
-    statuses = Counter(samples.drop_duplicates("log")["status"])
+    statuses = Counter(samples.drop_duplicates("log_path")["status"])
     samples["scored"] = samples["completed"] & ~samples["errored"] & samples["reward"].notna()
-    samples = samples.sort_values(["scored", "created", "log"], ascending=[False, False, False])
+    samples = samples.sort_values(
+        ["scored", "created", "log", "log_path"], ascending=[False, False, False, False]
+    )
     duplicate = samples.duplicated(["cell", "run", "task", "epoch"])
     excluded["superseded"] = int(duplicate.sum())
     samples = samples[~duplicate]
@@ -234,6 +251,8 @@ def read(
 
 def _one_cell(table: decompose.Layout) -> dict[str, float]:
     """Item and trial variance of a single cell (one-way ANOVA moments)."""
+    if table.mean.shape[1] < 2:
+        raise DataError("need at least two items")
     df = float((table.n - 1).sum())
     if df <= 0:
         raise DataError("no item has two trials: trial noise is not identified")
@@ -275,8 +294,12 @@ def analyse(
     of cells as having this table's pooled task x cell and trial variance; `population` treats
     the items as a sample of items like these, `fixed` asks about these items only.
     """
-    if not gap > 0:
+    if not (math.isfinite(gap) and gap > 0):
         raise DataError("the gap must be positive")
+    if k is not None and k < 1:
+        raise DataError("trials per item must be positive")
+    if bootstrap < 1:
+        raise DataError("bootstrap draws must be positive")
     if run not in ("none", "upper"):
         raise DataError("run must be `none` or `upper`")
     table = decompose.layout(reading.trials)
