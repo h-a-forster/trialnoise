@@ -39,9 +39,14 @@ class Design:
     paired: bool = True
 
     def __post_init__(self) -> None:
-        if self.tasks < 2:
+        if not (math.isfinite(self.tasks) and self.tasks >= 2):
             raise ValueError("tasks must be at least 2")
-        if self.runs < 1 or self.repeats < 1:
+        if not (
+            math.isfinite(self.runs)
+            and self.runs >= 1
+            and math.isfinite(self.repeats)
+            and self.repeats >= 1
+        ):
             raise ValueError("runs and repeats must be at least 1")
 
     @property
@@ -97,6 +102,10 @@ def resolve(
     Unidentified residual parts are set to zero only when they are already folded into a
     component that does not shrink with repeats or runs, which errs towards a larger MDE.
     """
+    for name in ("item", "item_arm", "run", "item_run", "within"):
+        val = getattr(c, name)
+        if math.isinf(val):
+            raise ValueError(f"{name} must be finite or nan, not {val}")
     c = c.clipped()
     notes: list[str] = []
     if run is not None:
@@ -227,6 +236,8 @@ def power_at(
 ) -> float:
     """Two-sided power to detect ``effect`` (score units) at level ``alpha``."""
     _check_level(alpha, "alpha")
+    if not math.isfinite(effect):
+        raise ValueError("effect must be finite")
     if method not in ("t", "z"):
         raise ValueError("method must be 't' or 'z'")
     se = se_difference(r, d, effect)
@@ -282,12 +293,12 @@ def mde(
     _check_level(power, "power")
     if power <= alpha:
         raise ValueError("power must exceed alpha (the rejection rate of a zero effect)")
+    if method not in ("t", "z"):
+        raise ValueError("method must be 't' or 'z'")
     se = se_difference(r, d)
     z = stats.norm.ppf(1 - alpha / 2) + stats.norm.ppf(power)
     if se == 0:
         return 0.0
-    if method not in ("t", "z"):
-        raise ValueError("method must be 't' or 'z'")
     if method == "z" and r.pass_rate is None:
         return float(z * se)
 
@@ -323,6 +334,8 @@ def tasks_needed(
     """
     if not (math.isfinite(target) and target > 0):
         raise ValueError("target effect must be a positive number")
+    if max_tasks < 2:
+        raise ValueError("max_tasks must be at least 2")
 
     def ok(t: int) -> bool:
         return (
@@ -353,6 +366,7 @@ def naive_false_positive_rate(r: Resolved, d: Design, *, alpha: float = 0.05) ->
     run variance is zero. The test is a t-test over items (``T - 1`` df paired, ``2 (T - 1)``
     unpaired), whose statistic is ``sqrt((v_items + v_run) / v_items)`` times a central t.
     """
+    _check_level(alpha, "alpha")
     v_items, v_run = variance_terms(r, d)
     if v_items + v_run == 0:
         return alpha
@@ -368,7 +382,9 @@ def optimal_repeats(r: Resolved, *, runs: int = 1, task_cost: float = 0.0) -> fl
     already exist and only trials cost money). With ``task_cost = 0`` the answer is 1: a
     new task always buys more precision than another repeat of an old one.
     """
-    if task_cost < 0:
+    if not (math.isfinite(runs) and runs >= 1):
+        raise ValueError("runs must be at least 1")
+    if not (math.isfinite(task_cost) and task_cost >= 0):
         raise ValueError("task_cost must be non-negative")
     a = r.item_arm + r.item_run / runs
     b = r.within / runs
@@ -392,9 +408,12 @@ def plan(
 ) -> list[dict[str, float | int]]:
     """MDE, standard error and naive false-positive rate over a grid of designs."""
     rows: list[dict[str, float | int]] = []
-    for nr in runs:
-        for k in repeats:
-            for t in tasks:
+    tasks_list = list(tasks)
+    runs_list = list(runs)
+    repeats_list = list(repeats)
+    for nr in runs_list:
+        for k in repeats_list:
+            for t in tasks_list:
                 d = Design(t, nr, k, paired)
                 rows.append(
                     {

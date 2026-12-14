@@ -273,3 +273,125 @@ def test_plugin_truth_half_width_and_trials_needed_validate_inputs():
         pk.half_width([0.1], alpha=1.5)
     with pytest.raises(DataError, match="positive"):
         pk.trials_needed(2, math.nan, 89)
+
+
+def test_passk_boundary_n0_k0_kn_p01_and_degenerate_panels():
+    # n=0 and k=0 are rejected for estimators and laws; binomial(0, p) is degenerate [1].
+    assert pk.binomial(0, Fraction(0)) == [Fraction(1)]
+    assert pk.binomial(0, Fraction(1)) == [Fraction(1)]
+    with pytest.raises(DataError, match="non-negative"):
+        pk.binomial(-1, 0.5)
+    with pytest.raises(DataError, match="1..n only"):
+        pk.estimate(0, 0, 0)
+    with pytest.raises(DataError, match="1..n only"):
+        pk.law(-1, 1, 0.5)
+    with pytest.raises(DataError, match="non-empty"):
+        pk.moments({})
+
+    # p=0 and p=1 have zero variance and deterministic laws for both metrics.
+    for metric in pk.METRICS:
+        for p in (Fraction(0), Fraction(1)):
+            for n in (1, 5):
+                dist = pk.law(n, n, p, metric)
+                assert dist == {pk.truth(p, n, metric): Fraction(1)}
+                assert pk.variance(n, n, p, metric) == 0
+
+    # Degenerate zero-variance benchmark panels (all pass or all fail) stay finite.
+    for counts in ([(5, 5), (5, 5), (5, 5)], [(0, 5), (0, 5), (0, 5)]):
+        b = pk.benchmark(counts, 2)
+        assert b["se"] == 0.0
+        assert b["se_fixed"] == 0.0
+        assert b["interval"] == (b["estimate"], b["estimate"])
+        assert b["guaranteed"][0] <= b["estimate"] <= b["guaranteed"][1]
+
+    # Single-task panel is rejected by benchmark and cell_rows.
+    with pytest.raises(DataError, match="fewer than two tasks"):
+        pk.benchmark([(3, 5)], 2)
+    one_task = pd.DataFrame({"cell": ["a", "a"], "task": ["t1", "t1"], "reward": [1, 0]})
+    with pytest.raises(DataError, match="fewer than two tasks"):
+        pk.cell_rows(one_task, 2)
+
+
+def test_worst_variance_handles_extreme_k_and_large_n():
+    # Regression: uniform p-grid underflowed to 0.0 for extreme k near p=1.
+    v, p = pk.worst_variance(2_000_000, 2_000_000)
+    assert v == pytest.approx(0.25)
+    assert p == pytest.approx(0.5 ** (1.0 / 2_000_000), rel=1e-12)
+    v2, p2 = pk.worst_variance(50_000, 49_999)
+    assert 0.2499 < v2 < 0.25 and 0.9999 < p2 < 1.0
+    v3, p3 = pk.worst_variance(2000, 1000)
+    assert 0.10 < v3 < 0.11 and 0.999 < p3 < 1.0
+
+
+def test_guaranteed_floor_matches_half_width_for_small_and_large_task_counts():
+    # Regression: for small task counts Hoeffding is tighter than Bernstein's zero-variance term.
+    for tasks in (1, 2, 3, 4, 10, 89):
+        assert pk.guaranteed_floor(tasks) == pytest.approx(
+            pk.half_width([0.0] * tasks, kind="guaranteed")
+        )
+    with pytest.raises(DataError, match="tasks"):
+        pk.guaranteed_floor(0)
+    with pytest.raises(DataError, match="alpha"):
+        pk.guaranteed_floor(10, alpha=1.5)
+
+
+def test_passk_rejects_nan_inf_and_invalid_inputs_loudly():
+    for bad_p in (math.nan, math.inf, -math.inf, "not-a-number"):
+        with pytest.raises(DataError, match="success probability"):
+            pk.rate(bad_p)  # type: ignore[arg-type]
+    for bad_alpha in (0.0, 1.0, -0.1, 1.5, math.nan):
+        with pytest.raises(DataError, match="alpha"):
+            pk.task_interval(1, 5, 2, alpha=bad_alpha)
+        with pytest.raises(DataError, match="alpha"):
+            pk.benchmark([(1, 5), (2, 5)], 2, alpha=bad_alpha)
+    for bad_v in ([math.nan], [math.inf], [-0.1], [0.1, -0.05]):
+        with pytest.raises(DataError, match="finite and non-negative"):
+            pk.half_width(bad_v)
+    with pytest.raises(DataError, match="half"):
+        pk.coverage(pk.law(2, 1, Fraction(1, 2)), Fraction(1, 2), math.nan)
+    with pytest.raises(DataError, match="half"):
+        pk.coverage(pk.law(2, 1, Fraction(1, 2)), Fraction(1, 2), -0.01)
+    with pytest.raises(DataError, match="k must be at least 1"):
+        pk.trials_needed(0, 0.1, 10, max_trials=5)
+    with pytest.raises(DataError, match="kind"):
+        pk.trials_needed(10, 0.1, 10, kind="bogus", max_trials=5)
+    with pytest.raises(DataError, match="max_trials"):
+        pk.trials_needed(1, 0.1, 10, max_trials=0)
+    with pytest.raises(DataError, match="successes"):
+        pk.benchmark([(-1, 1), (1, 3), (2, 3)], 2)
+    with pytest.raises(DataError, match="missing cell or task"):
+        pk.successes(pd.DataFrame({"cell": ["a", None], "task": ["t1", "t2"], "reward": [1, 1]}))
+    with pytest.raises(DataError, match="max_k"):
+        pk.cell_rows(pd.DataFrame({"cell": ["a"], "task": ["t1"], "reward": [1]}), 0)
+
+
+def test_exact_vs_asymptotic_coverage_calibration():
+    """Guaranteed half-width holds >= 1 - alpha on the exact convolved law for every task count,
+    whereas the normal approximation can undercover slightly at small task counts."""
+    for metric in pk.METRICS:
+        for n, k, p in [
+            (4, 4, Fraction(1, 2)),
+            (5, 5, Fraction(87, 100)),
+            (5, 3, Fraction(9, 10)),
+            (4, 4, Fraction(0)),
+            (4, 4, Fraction(1)),
+        ]:
+            worst = pk.worst_variance(n, k)[0]
+            true_v = float(pk.variance(n, k, p, metric))
+            for t in (1, 2, 5, 10):
+                dist = pk.benchmark_law([(n, p)] * t, k, metric)
+                centre = pk.truth(p, k, metric)
+                assert pk.coverage(
+                    dist, centre, pk.half_width([worst] * t, kind="guaranteed")
+                ) >= Fraction(95, 100)
+                assert pk.coverage(
+                    dist, centre, pk.half_width([true_v] * t, kind="guaranteed")
+                ) >= Fraction(95, 100)
+    # Concrete small-panel case where normal approx undercovers while guaranteed holds:
+    dist = pk.benchmark_law([(5, Fraction(87, 100))] * 5, 5, pk.POW)
+    centre = pk.truth(Fraction(87, 100), 5, pk.POW)
+    worst = pk.worst_variance(5, 5)[0]
+    assert pk.coverage(dist, centre, pk.half_width([worst] * 5, kind="normal")) < Fraction(95, 100)
+    assert pk.coverage(dist, centre, pk.half_width([worst] * 5, kind="guaranteed")) >= Fraction(
+        95, 100
+    )

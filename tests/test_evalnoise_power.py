@@ -227,3 +227,48 @@ def test_mde_falls_with_runs_whatever_the_run_df():
         mde(resolve(C, run_df=0.0), Design(50, 1))
     with pytest.raises(ValueError, match="run_df"):
         resolve(C, run_df=-1.0)
+
+
+def test_power_and_simulate_edge_cases_and_degenerate_variance():
+    import warnings
+
+    r = resolve(C)
+    with pytest.raises(ValueError, match="tasks"):
+        Design(math.nan)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="finite or nan"):
+        resolve(Components(math.inf, 1.0, 0.0, 0.0, 1.0))
+    with pytest.raises(ValueError, match="effect must be finite"):
+        power_at(r, Design(10), math.nan)
+    with pytest.raises(ValueError, match="alpha"):
+        naive_false_positive_rate(r, Design(10), alpha=math.nan)
+    with pytest.raises(ValueError, match="runs"):
+        optimal_repeats(r, runs=0)
+    with pytest.raises(ValueError, match="task_cost"):
+        optimal_repeats(r, task_cost=math.nan)
+    with pytest.raises(ValueError, match="max_tasks"):
+        tasks_needed(r, 1.0, max_tasks=1)
+
+    # Single-use generator inputs to plan() are not exhausted on the first outer loop.
+    rows = plan(r, (t for t in (10, 20)), (1, 2), (1, 3))
+    assert len(rows) == 8
+
+    # Degenerate zero-variance components stay well-defined and still validate method.
+    zero = resolve(Components(0.0, 0.0, 0.0, 0.0, 0.0))
+    assert se_difference(zero, Design(10)) == 0.0
+    assert power_at(zero, Design(10), 0.0) == pytest.approx(0.05)
+    assert power_at(zero, Design(10), 0.1) == 1.0
+    assert mde(zero, Design(10)) == 0.0
+    assert tasks_needed(zero, 0.1) == 2
+    assert naive_false_positive_rate(zero, Design(10)) == pytest.approx(0.05)
+    with pytest.raises(ValueError, match="method"):
+        mde(zero, Design(10), method="bogus")
+
+    # simulate validates dimensions and handles extreme negative logits without overflow warnings.
+    with pytest.raises(ValueError, match="at least 1"):
+        simulate(C, tasks=0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        df_bin = simulate(
+            Components(0.0, 0.0, 0.0, 0.0, 0.0), tasks=5, mean=-1000.0, binary=True, seed=0
+        )
+    assert (df_bin["score"] == 0.0).all()

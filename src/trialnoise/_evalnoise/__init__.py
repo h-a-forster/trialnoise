@@ -1,1 +1,1 @@
-"""Vendored from evalnoise at commit 638c79a; only import paths changed. See VENDORED.md."""
+"""Absorbed evalnoise core (variance components, REML, power planner). See VENDORED.md."""

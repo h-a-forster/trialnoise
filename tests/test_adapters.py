@@ -168,3 +168,37 @@ def test_lm_eval_relative_cwd_filename_and_missing_file(tmp_path, monkeypatch):
     assert set(df["arm"]) == {"my_model"}
     with pytest.raises(DataError, match="samples_missing"):
         from_lm_eval([Path("samples_missing_2026-10-01T10-00-00.jsonl")])
+
+
+def test_adapter_malformed_structure_and_nonfinite_scores(tmp_path):
+    bad_eval = tmp_path / "bad_eval.json"
+    bad_eval.write_text(json.dumps({"eval": None, "samples": []}), encoding="utf-8")
+    with pytest.raises(DataError, match="not an Inspect log"):
+        from_inspect([bad_eval])
+
+    bad_epoch = _inspect_log(
+        tmp_path / "bad_epoch.json",
+        samples=[{"id": 1, "epoch": 0, "scores": {"s": {"value": 1}}}],
+    )
+    with pytest.raises(DataError, match="epoch"):
+        from_inspect([bad_epoch])
+
+    nan_inspect = _inspect_log(
+        tmp_path / "nan_inspect.json",
+        samples=[{"id": 1, "epoch": 1, "scores": {"s": {"value": "nan"}}}],
+    )
+    with pytest.raises(DataError, match="non-finite"):
+        from_inspect([nan_inspect])
+
+    non_obj = tmp_path / "m" / "samples_arc_2026-10-01T10-00-00.jsonl"
+    non_obj.parent.mkdir(parents=True, exist_ok=True)
+    non_obj.write_text("[1, 2, 3]\n", encoding="utf-8")
+    with pytest.raises(DataError, match="JSON object"):
+        from_lm_eval([non_obj])
+
+    null_doc = _samples(
+        tmp_path / "m" / "samples_arc2_2026-10-01T10-00-00.jsonl",
+        [{"doc_id": None, "filter": "none", "metrics": ["acc"], "acc": 1.0}],
+    )
+    with pytest.raises(DataError, match="doc_id"):
+        from_lm_eval([null_doc])

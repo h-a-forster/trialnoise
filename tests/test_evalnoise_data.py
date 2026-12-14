@@ -64,3 +64,14 @@ def test_unsupported_file(tmp_path):
 def test_unlabelled_repeats_are_not_duplicates():
     rows = {"item": ["a", "a"], "arm": ["x", "x"], "repeat": ["", ""], "score": [1, 0]}
     assert len(to_trials(pd.DataFrame(rows))) == 2
+
+
+def test_empty_csv_and_nonfinite_repeat_raise_data_error(tmp_path):
+    empty = tmp_path / "empty.csv"
+    empty.write_text("", encoding="utf-8")
+    with pytest.raises(DataError, match="cannot read CSV"):
+        load_trials(empty)
+    with pytest.raises(DataError, match="repeat: non-finite"):
+        to_trials(
+            pd.DataFrame({"item": ["a"], "arm": ["x"], "repeat": [float("inf")], "score": [1.0]})
+        )

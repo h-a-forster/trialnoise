@@ -39,7 +39,10 @@ def read_table(path: str | Path) -> pd.DataFrame:
         raise DataError(f"{p}: no such file")
     suffix = p.suffix.lower()
     if suffix == ".csv":
-        return pd.read_csv(p, dtype=str, keep_default_na=False, encoding="utf-8")
+        try:
+            return pd.read_csv(p, dtype=str, keep_default_na=False, encoding="utf-8")
+        except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError) as exc:
+            raise DataError(f"{p}: cannot read CSV ({exc})") from None
     if suffix in (".jsonl", ".ndjson"):
         rows = []
         with p.open(encoding="utf-8") as fh:
@@ -120,7 +123,10 @@ def validate(df: pd.DataFrame) -> pd.DataFrame:
             f"score: {int(bad.sum())} non-numeric or non-finite value(s), e.g. {first!r}"
         )
     out["score"] = scores.astype(float)
-    out["repeat"] = pd.to_numeric(out["repeat"], errors="coerce").fillna(-1).astype(int)
+    rep = pd.to_numeric(out["repeat"], errors="coerce")
+    if np.isinf(rep.to_numpy(dtype=float, na_value=0.0)).any():
+        raise DataError("repeat: non-finite value(s)")
+    out["repeat"] = rep.fillna(-1).astype(int)
     # A repeat label names one trial: the same label twice is a table read twice, and would
     # pass as two repeats that agree exactly. -1: no label.
     labelled = out[out["repeat"] >= 0]
@@ -155,6 +161,6 @@ def describe(df: pd.DataFrame) -> dict[str, object]:
         "clusters": int(df["cluster"].nunique()),
         "arms": int(df["arm"].nunique()),
         "runs_per_arm": {str(k): int(v) for k, v in runs.items()},
-        "max_repeats_per_run": int(cells.max()),
+        "max_repeats_per_run": int(cells.max()) if len(cells) else 0,
         "cells_with_repeats": int((cells >= 2).sum()),
     }

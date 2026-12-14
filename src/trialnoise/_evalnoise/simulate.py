@@ -6,6 +6,7 @@ import math
 
 import numpy as np
 import pandas as pd
+from scipy.special import expit
 
 from trialnoise._evalnoise.components import Components
 
@@ -29,6 +30,10 @@ def simulate(
     Bernoulli draw; ``within`` is then ignored (the Bernoulli draw is the trial noise) and
     ``effect`` shifts the logit. ``paired=False`` gives each arm its own items.
     """
+    if tasks < 1 or arms < 1 or runs < 1 or repeats < 1:
+        raise ValueError("tasks, arms, runs and repeats must be at least 1")
+    if not (math.isfinite(effect) and math.isfinite(mean)):
+        raise ValueError("effect and mean must be finite")
     for name in ("item", "item_arm", "run", "item_run", "within"):
         v = getattr(c, name)
         if not (math.isfinite(v) and v >= 0):
@@ -47,7 +52,7 @@ def simulate(
     g = rng.normal(0.0, sd["item_run"], (arms, n_items, runs))
     eta = mean + a_idx * effect + u[item] + v[a_idx, item] + w[a_idx, r_idx] + g[a_idx, item, r_idx]
     if binary:
-        y = (rng.random(len(eta)) < 1.0 / (1.0 + np.exp(-eta))).astype(float)
+        y = (rng.random(len(eta)) < expit(eta)).astype(float)
     else:
         y = eta + rng.normal(0.0, sd["within"], len(eta))
     return pd.DataFrame(
