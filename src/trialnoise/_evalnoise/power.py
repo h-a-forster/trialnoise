@@ -35,7 +35,7 @@ from trialnoise._evalnoise.components import Components
 class Design:
     tasks: int
     runs: int = 1
-    repeats: int = 1
+    repeats: int | float = 1
     paired: bool = True
 
     def __post_init__(self) -> None:
@@ -50,7 +50,7 @@ class Design:
             raise ValueError("runs and repeats must be at least 1")
 
     @property
-    def trials_per_arm(self) -> int:
+    def trials_per_arm(self) -> int | float:
         return self.tasks * self.runs * self.repeats
 
 
@@ -217,7 +217,7 @@ def _df(r: Resolved, d: Design, effect: float = 0.0) -> float:
     """Satterthwaite degrees of freedom of the variance estimate the analysis would use."""
     v_items, v_run = variance_terms(r, d, effect)
     df_items = (d.tasks - 1) if d.paired else 2 * (d.tasks - 1)
-    terms = [(v_items, df_items)]
+    terms: list[tuple[float, float]] = [(v_items, float(df_items))]
     if v_run > 0:
         df_run = 2 * (d.runs - 1) + r.run_df
         if df_run == 0:

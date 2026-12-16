@@ -162,7 +162,7 @@ def task_of(trial: str) -> str:
     return TASK_ALIASES.get(task, task)
 
 
-def parse_official(official_dir: Path) -> tuple[pd.DataFrame, dict[str, dict[str, int]]]:
+def parse_official(official_dir: Path) -> tuple[pd.DataFrame, dict[str, dict[str, Any]]]:
     """Every trial a job file names, and each submission's job count and designed trial count.
 
     A trial with no reward ran into an exception before a verdict; the leaderboard's mean counts
@@ -170,7 +170,7 @@ def parse_official(official_dir: Path) -> tuple[pd.DataFrame, dict[str, dict[str
     """
     config = load_config()
     rows: list[dict[str, Any]] = []
-    totals: dict[str, dict[str, int]] = {}
+    totals: dict[str, dict[str, Any]] = {}
     found = sorted(p.name for p in official_dir.iterdir() if p.is_dir())
     unknown = sorted(set(found) - set(config))
     if unknown:

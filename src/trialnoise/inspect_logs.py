@@ -29,7 +29,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from trialnoise import decompose, planner, study
+from trialnoise import decompose, passk, planner, study
 from trialnoise._evalnoise.data import DataError
 from trialnoise._evalnoise.power import Design, mde, power_at, se_difference, tasks_needed
 
@@ -394,17 +394,147 @@ def plan_row(
     }
 
 
-def render(reading: Reading, result: dict[str, Any]) -> str:
-    """The decomposition and the plan as text."""
-    unit = reading.unit_scale
-    scale, units = (100.0, "points") if unit else (1.0, "score units")
+def passk_table(
+    paths: Iterable[Path | str],
+    *,
+    k: int = 5,
+    scorer: str | None = None,
+    cell: str = "model",
+    errors: str = "drop",
+    alpha: float = 0.05,
+) -> tuple[Reading, pd.DataFrame]:
+    """Read Inspect logs and compute pass^k and pass@k per cell."""
+    reading = read(paths, scorer=scorer, cell=cell, errors=errors)
+    return reading, passk.cell_rows(reading.trials, k, alpha=alpha)
+
+
+def check_plan(
+    pilot: Reading,
+    heldout: Reading,
+    *,
+    target: str = "population",
+    run: str = "none",
+    bootstrap: int = 2000,
+    seed: int = study.SEED,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Out-of-sample calibration check: pilot-predicted vs observed paired SE on held-out logs.
+
+    Fits the planner on `pilot`, then predicts each held-out pair's paired SE at its own number of
+    shared items and harmonic mean of trials per item, at both the point estimates and the 95%
+    conservative upper limits.
+    """
+    if target not in planner.TARGETS:
+        raise DataError(f"target must be one of {planner.TARGETS}")
+    if run not in ("none", "upper"):
+        raise DataError("run must be `none` or `upper`")
+    if bootstrap < 1:
+        raise DataError("bootstrap draws must be positive")
+    fit = analyse(pilot, gap=0.1, bootstrap=bootstrap, seed=seed, run=run)
+    point_stratum = fit["plan"]["estimates"]["point"]
+    upper_stratum = fit["plan"]["estimates"]["upper"]
+    if target == "population" and not math.isfinite(point_stratum["task_cell"]):
+        raise DataError("population target needs at least two cells in the pilot logs")
+    run_variance = fit["run"]["interval"][1] if run == "upper" else 0.0
+    run_df = fit["run"]["df"] if run == "upper" else math.inf
+    r_point = planner.resolved(point_stratum, target, run_variance, run_df)
+    r_upper = planner.resolved(upper_stratum, target, run_variance, run_df)
+
+    grouped = heldout.trials.groupby(["cell", "task"])["reward"]
+    means = grouped.mean().unstack("task")
+    counts = grouped.size().unstack("task")
+    variances = grouped.var(ddof=1).unstack("task")
+    names = list(means.index)
+    if len(names) < 2:
+        raise DataError("held-out logs need at least two cells")
+    rows = []
+    for i, a in enumerate(names):
+        for b in names[i + 1 :]:
+            diff = (means.loc[a] - means.loc[b]).dropna()
+            if len(diff) < 2:
+                continue
+            shared = diff.index
+            per_task = counts.loc[[a, b], shared]
+            if target == "fixed" and bool((per_task < 2).any().any()):
+                continue
+            trials = 2.0 / float((1.0 / per_task).mean(axis=1).sum())
+            design = Design(len(shared), 1, trials)
+            predicted = se_difference(r_point, design)
+            predicted_upper = se_difference(r_upper, design)
+            if target == "population":
+                observed = float(diff.to_numpy().std(ddof=1)) / math.sqrt(len(shared))
+            else:
+                within = (
+                    variances.loc[a, shared] / counts.loc[a, shared]
+                    + variances.loc[b, shared] / counts.loc[b, shared]
+                )
+                observed = math.sqrt(float(within.sum())) / len(shared)
+            ratio = observed / predicted if predicted > 0 else math.nan
+            ratio_upper = observed / predicted_upper if predicted_upper > 0 else math.nan
+            rows.append(
+                {
+                    "a": a,
+                    "b": b,
+                    "tasks": len(shared),
+                    "trials": trials,
+                    "gap": float(means.loc[a, shared].mean() - means.loc[b, shared].mean()),
+                    "se_predicted": predicted,
+                    "se_predicted_upper": predicted_upper,
+                    "se_observed": observed,
+                    "ratio": ratio,
+                    "ratio_upper": ratio_upper,
+                    "covered_by_upper": bool(observed <= predicted_upper),
+                }
+            )
+    if not rows:
+        raise DataError("no comparable pairs in held-out logs")
+    table = pd.DataFrame(rows)
+    ratios = table["ratio"].to_numpy()
+    ratios_upper = table["ratio_upper"].to_numpy()
+    summary: dict[str, Any] = {
+        "target": target,
+        "run": run,
+        "cells": len(names),
+        "pairs": len(table),
+        "median_ratio": float(np.nanmedian(ratios)),
+        "ratio_q05": float(np.nanquantile(ratios, 0.05)),
+        "ratio_q95": float(np.nanquantile(ratios, 0.95)),
+        "within_20pct": float(np.nanmean(np.abs(ratios - 1.0) <= 0.2)),
+        "median_ratio_upper": float(np.nanmedian(ratios_upper)),
+        "covered_by_upper": float(table["covered_by_upper"].mean()),
+        "pilot_estimates": {"point": point_stratum, "upper": upper_stratum},
+    }
+    return table, summary
+
+
+def render_reading(reading: Reading) -> list[str]:
+    """Two-line summary of the logs read and trials kept or excluded."""
     excluded = ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in reading.excluded.items() if v)
     statuses = ", ".join(f"{v} {k}" for k, v in reading.statuses.items())
-    lines = [
+    return [
         f"{reading.logs} Inspect logs ({statuses}); scorer {reading.scorer}"
         + (f" of {', '.join(reading.scorers)}" if len(reading.scorers) > 1 else ""),
         f"{reading.read} trials read, {len(reading.trials)} kept"
         + (f"; excluded: {excluded}" if excluded else ""),
+    ]
+
+
+def render_check(summary: dict[str, Any]) -> str:
+    """Text summary of an out-of-sample planner calibration check."""
+    return (
+        f"Out-of-sample check ({summary['target']}, {summary['pairs']} pairs across "
+        f"{summary['cells']} held-out cells): observed/predicted SE median "
+        f"{summary['median_ratio']:.3g} [q05 {summary['ratio_q05']:.3g}, "
+        f"q95 {summary['ratio_q95']:.3g}], {summary['within_20pct']:.0%} within 20%, "
+        f"{summary['covered_by_upper']:.0%} within 95% upper limit"
+    )
+
+
+def render(reading: Reading, result: dict[str, Any]) -> str:
+    """The decomposition and the plan as text."""
+    unit = reading.unit_scale
+    scale, units = (100.0, "points") if unit else (1.0, "score units")
+    lines = [
+        *render_reading(reading),
         f"{len(result['cells'])} cells x {result['tasks']} items, "
         f"{result['trials_per_task']:.3g} trials per item (harmonic mean), "
         f"mean score {result['mean'] * scale:.4g} {units}",

@@ -209,31 +209,116 @@ def task_interval(
     return at_bound(lo), at_bound(hi)
 
 
+def _convolve(a: dict[Fraction, Fraction], b: dict[Fraction, Fraction]) -> dict[Fraction, Fraction]:
+    out: dict[Fraction, Fraction] = {}
+    for va, ma in a.items():
+        for vb, mb in b.items():
+            out[va + vb] = out.get(va + vb, Fraction(0)) + ma * mb
+    return out
+
+
+def _convolve_power(dist: dict[Fraction, Fraction], count: int) -> dict[Fraction, Fraction]:
+    result = {Fraction(0): Fraction(1)}
+    base = dist
+    n = count
+    while n > 0:
+        if n & 1:
+            result = _convolve(result, base)
+        n >>= 1
+        if n > 0:
+            base = _convolve(base, base)
+    return result
+
+
 def benchmark_law(
     tasks: Sequence[tuple[int, Rate]], k: int, metric: str = POW
 ) -> dict[Fraction, Fraction]:
     """The exact law of the benchmark estimate, the mean of the tasks' estimates.
 
-    `tasks` holds (trials, success probability) per task; their laws are convolved. Exact
-    arithmetic: the support grows with the tasks, so hundreds of tasks take seconds, not more.
+    `tasks` holds (trials, success probability) per task; their laws are convolved. Identical
+    (n, p) tasks are grouped and convolved by repeated squaring so homogeneous benchmarks stay fast
+    while remaining exact `Fraction` arithmetic.
     """
     if not tasks:
         raise DataError("no tasks")
-    total = {Fraction(0): Fraction(1)}
+    grouped: dict[tuple[int, Fraction], int] = {}
     for n, p in tasks:
-        fresh: dict[Fraction, Fraction] = {}
-        for b, y in law(n, k, p, metric).items():
-            for a, x in total.items():
-                fresh[a + b] = fresh.get(a + b, Fraction(0)) + x * y
-        total = fresh
+        key = (n, rate(p))
+        grouped[key] = grouped.get(key, 0) + 1
+    total = {Fraction(0): Fraction(1)}
+    for (n, p), count in grouped.items():
+        total = _convolve(total, _convolve_power(law(n, k, p, metric), count))
     return {v / len(tasks): m for v, m in sorted(total.items())}
 
 
-def coverage(dist: dict[Fraction, Fraction], centre: Fraction, half: float) -> Fraction:
+def coverage(dist: dict[Fraction, Fraction], centre: Fraction, half: float | Fraction) -> Fraction:
     """The probability that an estimate with law `dist` lands within `half` of `centre`."""
-    if math.isnan(half) or half < 0:
+    if isinstance(half, float) and math.isnan(half):
+        raise DataError(f"half must be non-negative, not {half}")
+    if half < 0:
         raise DataError(f"half must be non-negative, not {half}")
     return sum((m for v, m in dist.items() if abs(v - centre) <= half), Fraction(0))
+
+
+def law_half_width(
+    dist: dict[Fraction, Fraction], centre: Fraction | None = None, alpha: float = 0.05
+) -> Fraction:
+    """Exact smallest symmetric half-width around `centre` achieving coverage at least 1 - alpha.
+
+    Uses exact `Fraction` arithmetic on the discrete law `dist`, so it is never looser than any
+    tail inequality applied to `dist`.
+    """
+    if not dist:
+        raise DataError("law must be non-empty")
+    if not (math.isfinite(alpha) and 0 < alpha < 1):
+        raise DataError(f"alpha must lie in (0, 1), not {alpha}")
+    mu = moments(dist)[0] if centre is None else centre
+    by_dist: dict[Fraction, Fraction] = {}
+    for v, m in dist.items():
+        d = abs(v - mu)
+        by_dist[d] = by_dist.get(d, Fraction(0)) + m
+    target = Fraction(1) - rate(alpha)
+    cum = Fraction(0)
+    last = Fraction(0)
+    for d, m in sorted(by_dist.items()):
+        cum += m
+        last = d
+        if cum >= target:
+            return d
+    return last
+
+
+def convolved_half_width(
+    tasks: Sequence[tuple[int, Rate]], k: int, metric: str = POW, alpha: float = 0.05
+) -> Fraction:
+    """Exact symmetric half-width of the benchmark estimate from the convolved task laws."""
+    dist = benchmark_law(tasks, k, metric)
+    centre = sum((truth(p, k, metric) for _, p in tasks), Fraction(0)) / len(tasks)
+    return law_half_width(dist, centre, alpha)
+
+
+def empirical_bernstein_half_width(
+    values: Sequence[float | Fraction], alpha: float = 0.05
+) -> float:
+    """Distribution-free finite-sample half-width for the mean of independent values in [0, 1].
+
+    Combines Bernstein's inequality (exact quadratic root) with Maurer & Pontil's (2009,
+    Theorem 10) self-bounding concentration of the sample SD via a three-way union bound at
+    alpha / 3 each. Valid for both i.i.d. tasks (population mean) and fixed heterogeneous tasks
+    (because E[V_T] >= mean task variance).
+    """
+    if len(values) < 2:
+        raise DataError("empirical Bernstein needs at least two tasks")
+    if not (math.isfinite(alpha) and 0 < alpha < 1):
+        raise DataError(f"alpha must lie in (0, 1), not {alpha}")
+    xs = [float(v) for v in values]
+    if any(not (math.isfinite(x) and 0.0 <= x <= 1.0) for x in xs):
+        raise DataError("values must be finite and lie in [0, 1]")
+    t = len(xs)
+    var = float(np.var(xs, ddof=1))
+    log = math.log(3.0 / alpha)
+    sigma_hi = math.sqrt(var) + math.sqrt(2.0 * log / (t - 1))
+    return log / (3.0 * t) + math.sqrt(log**2 / (9.0 * t * t) + 2.0 * log * sigma_hi**2 / t)
 
 
 def half_width(variances: Sequence[float], alpha: float = 0.05, kind: str = "normal") -> float:
@@ -340,6 +425,7 @@ def benchmark(
     se = float(np.std([float(v) for v in values], ddof=1)) / math.sqrt(t)
     half = float(stats.t.ppf(1 - alpha / 2, t - 1)) * se
     sure = half_width([worst_variance(n, k)[0] for _, n in used], alpha, "guaranteed")
+    eb = empirical_bernstein_half_width(values, alpha)
     fixed = None
     if all(2 * k <= n for _, n in used):
         total = sum((variance_estimate(c, n, k, metric) for c, n in used), Fraction(0))
@@ -355,6 +441,8 @@ def benchmark(
         "se_fixed": fixed,
         "guaranteed_half": sure,
         "guaranteed": (max(point - sure, 0.0), min(point + sure, 1.0)),
+        "empirical_bernstein_half": eb,
+        "empirical_bernstein": (max(point - eb, 0.0), min(point + eb, 1.0)),
     }
 
 

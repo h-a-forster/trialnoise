@@ -122,11 +122,38 @@ def cmd_pairs(args: argparse.Namespace) -> int:
 def cmd_passk(args: argparse.Namespace) -> int:
     if args.k < 1:
         raise DataError("--k must be at least 1")
-    rows = passk.cell_rows(_read_table(args.table), args.k)
+    reading: inspect_logs.Reading | None = None
+    if args.logs:
+        if args.table is not None:
+            raise DataError("give either --table or Inspect log paths, not both")
+        reading, rows = inspect_logs.passk_table(
+            args.logs, k=args.k, scorer=args.scorer, cell=args.cell, errors=args.errors
+        )
+    else:
+        if args.scorer is not None or args.cell != "model" or args.errors != "drop":
+            raise DataError("--scorer, --cell and --errors apply to Inspect logs only")
+        table_path = args.table if args.table is not None else RESULTS / "trials.parquet"
+        rows = passk.cell_rows(_read_table(table_path), args.k)
     if not rows.empty and args.only:
         rows = rows[rows["k"] == args.k]
     if rows.empty:
         raise DataError(f"no cell has {args.k} trials on every task")
+    if args.json:
+        payload: dict[str, Any] = {"rows": rows.to_dict(orient="records")}
+        if reading is not None:
+            payload["reading"] = {
+                "logs": reading.logs,
+                "scorer": reading.scorer,
+                "scorers": list(reading.scorers),
+                "statuses": reading.statuses,
+                "read": reading.read,
+                "kept": len(reading.trials),
+                "excluded": reading.excluded,
+            }
+        print(json.dumps(study.rounded(payload), indent=1))
+        return 0
+    if reading is not None:
+        print("\n".join(inspect_logs.render_reading(reading)))
     shown = ["cell", "k", "tasks", "pow", "pow_lo", "pow_hi", "pow_plugin", "at", "at_lo", "at_hi"]
     print(rows[shown].to_string(index=False, float_format=lambda x: f"{x:.3f}"))
     return 0
@@ -143,12 +170,28 @@ def cmd_inspect(args: argparse.Namespace) -> int:
         seed=args.seed,
         run=args.run,
     )
+    if args.check_against:
+        heldout = inspect_logs.read(
+            args.check_against, scorer=args.scorer, cell=args.cell, errors=args.errors
+        )
+        _, check_summary = inspect_logs.check_plan(
+            reading,
+            heldout,
+            target=args.target,
+            run=args.run,
+            bootstrap=args.bootstrap,
+            seed=args.seed,
+        )
+        result["check"] = check_summary
     if args.write_table:
         reading.trials.to_csv(args.write_table, index=False)
     if args.json:
         print(json.dumps(study.rounded(result), indent=1))
     else:
         print(inspect_logs.render(reading, result))
+        if "check" in result:
+            print()
+            print(inspect_logs.render_check(result["check"]))
     return 0
 
 
@@ -317,8 +360,15 @@ def _differences(a: object, b: object, path: str = ""):
         for i, (x, y) in enumerate(zip(a, b, strict=True)):
             yield from _differences(x, y, f"{path}/{i}")
     elif a != b:
-        numbers = all(isinstance(v, int | float) and not isinstance(v, bool) for v in (a, b))
-        rel = abs(a - b) / max(abs(a), abs(b)) if numbers else None
+        if (
+            isinstance(a, int | float)
+            and not isinstance(a, bool)
+            and isinstance(b, int | float)
+            and not isinstance(b, bool)
+        ):
+            rel: float | None = abs(a - b) / max(abs(a), abs(b))
+        else:
+            rel = None
         yield path, a, b, rel
 
 
@@ -382,11 +432,35 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--b", help="second cell of a chosen pair")
 
     p = add("passk", cmd_passk, "pass^k and pass@k per cell, with 95%% intervals")
-    p.add_argument("--table", type=Path, default=RESULTS / "trials.parquet")
+    p.add_argument(
+        "logs",
+        nargs="*",
+        type=Path,
+        help="Inspect eval log files or folders searched recursively (instead of --table)",
+    )
+    p.add_argument(
+        "--table",
+        type=Path,
+        default=None,
+        help="trial table (csv or parquet; default: committed TB2 table)",
+    )
     p.add_argument(
         "--k", type=int, default=5, help="largest k (each cell stops at its fewest trials)"
     )
     p.add_argument("--only", action="store_true", help="show k itself only")
+    p.add_argument("--scorer", help="Inspect scorer to read (name, or name:key for a dict value)")
+    p.add_argument(
+        "--cell",
+        default="model",
+        help="Inspect cell grouping: model (default), log, or metadata:KEY",
+    )
+    p.add_argument(
+        "--errors",
+        choices=inspect_logs.ERRORS,
+        default="drop",
+        help="errored Inspect samples: drop them (default), or score them 0",
+    )
+    p.add_argument("--json", action="store_true", help="print JSON instead of text")
 
     p = add("inspect", cmd_inspect, "noise and a replicate plan from Inspect eval logs")
     p.add_argument("logs", nargs="+", type=Path, help="log files, or folders searched recursively")
@@ -409,6 +483,18 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--bootstrap", type=int, default=2000)
     p.add_argument("--seed", type=int, default=study.SEED)
     p.add_argument("--write-table", type=Path, help="also write the trial table as csv")
+    p.add_argument(
+        "--check-against",
+        nargs="+",
+        type=Path,
+        help="held-out Inspect logs to check the planner's predicted paired SEs against",
+    )
+    p.add_argument(
+        "--target",
+        choices=planner.TARGETS,
+        default="population",
+        help="target for --check-against (default: population)",
+    )
     p.add_argument("--json", action="store_true", help="print JSON instead of text")
 
     p = add("eval", cmd_eval, "variance components from CSV/JSONL, Inspect JSON, or lm-eval files")

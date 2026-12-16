@@ -252,3 +252,156 @@ def test_analyse_rejects_nonpositive_trials_or_bootstrap(logs):
         il.analyse(r, gap=0.1, k=0)
     with pytest.raises(DataError, match="bootstrap"):
         il.analyse(r, gap=0.1, bootstrap=0)
+
+
+def test_passk_from_inspect_logs_api_and_cli(logs, tmp_path, capsys):
+    from trialnoise import passk as pk
+
+    reading, rows = il.passk_table([logs / "main"], k=5, scorer="coin")
+    expected_rows = pk.cell_rows(reading.trials, 5)
+    assert rows.equals(expected_rows)
+    # Broken sample leaves min n = 4 for mockllm/x, while mockllm/y has all 6 trials.
+    assert sorted(rows[rows["cell"] == "mockllm/x"]["k"]) == [1, 2, 3, 4]
+    assert sorted(rows[rows["cell"] == "mockllm/y"]["k"]) == [1, 2, 3, 4, 5]
+
+    assert cli.main(["passk", str(logs / "main"), "--scorer", "coin", "--k", "4"]) == 0
+    text = capsys.readouterr().out
+    assert "2 errored" in text and "mockllm/x" in text and "mockllm/y" in text
+
+    assert (
+        cli.main(["passk", str(logs / "main"), "--scorer", "coin", "--k", "4", "--only", "--json"])
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["reading"]["excluded"]["errored"] == 2
+    assert len(payload["rows"]) == 2 and all(r["k"] == 4 for r in payload["rows"])
+
+    # --errors zero restores all 6 epochs per item for mockllm/x.
+    assert (
+        cli.main(
+            [
+                "passk",
+                str(logs / "main"),
+                "--scorer",
+                "coin",
+                "--errors",
+                "zero",
+                "--k",
+                "6",
+                "--only",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    zero_payload = json.loads(capsys.readouterr().out)
+    assert zero_payload["reading"]["excluded"]["errored"] == 0
+    assert len(zero_payload["rows"]) == 2 and all(r["k"] == 6 for r in zero_payload["rows"])
+
+    # Reject conflicting --table + logs, and Inspect-only flags without logs.
+    table = tmp_path / "t.csv"
+    reading.trials.to_csv(table, index=False)
+    assert cli.main(["passk", str(logs / "main"), "--table", str(table)]) == 2
+    assert "not both" in capsys.readouterr().err
+    assert cli.main(["passk", "--table", str(table), "--scorer", "coin"]) == 2
+    assert "Inspect logs only" in capsys.readouterr().err
+
+
+def _synthetic_reading(
+    seed: int,
+    cells: list[str],
+    items: list[str],
+    epochs: int,
+    task_effects: dict[str, float],
+) -> il.Reading:
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(seed)
+    rows = []
+    for cell in cells:
+        inter = rng.normal(0.0, 0.15, len(items))
+        for i, item in enumerate(items):
+            p = float(np.clip(0.55 + task_effects[item] + inter[i], 0.05, 0.95))
+            wins = rng.binomial(1, p, size=epochs)
+            for e, w in enumerate(wins, start=1):
+                rows.append(
+                    {
+                        "cell": cell,
+                        "task": item,
+                        "run": f"run-{cell}",
+                        "epoch": e,
+                        "reward": float(w),
+                        "inspect_task": "synthetic",
+                    }
+                )
+    trials = pd.DataFrame(rows)
+    return il.Reading(
+        trials=trials,
+        scorer="coin",
+        scorers=("coin",),
+        logs=len(cells),
+        statuses={"success": len(cells)},
+        read=len(trials),
+        excluded={k: 0 for k in il.REASONS},
+    )
+
+
+def test_out_of_sample_check_plan_calibration_on_unseen_cells_and_items():
+    import numpy as np
+
+    rng = np.random.default_rng(7)
+    pilot_items = [f"t/{i}" for i in range(60)]
+    new_items = [f"u/{i}" for i in range(60)]
+    task_effects = {t: float(rng.normal(0.0, 0.18)) for t in [*pilot_items, *new_items]}
+
+    pilot = _synthetic_reading(1, [f"p{i}" for i in range(8)], pilot_items, 5, task_effects)
+    heldout_cells = _synthetic_reading(2, [f"h{i}" for i in range(6)], pilot_items, 5, task_effects)
+    heldout_items = _synthetic_reading(3, [f"h{i}" for i in range(6)], new_items, 10, task_effects)
+    solo = _synthetic_reading(4, ["solo"], pilot_items[:10], 3, task_effects)
+
+    # Unseen cells on the same generative process: observed/predicted SE ratio near 1.
+    pairs_c, sum_c = il.check_plan(pilot, heldout_cells, target="population", bootstrap=500, seed=1)
+    assert sum_c["pairs"] == 15 and sum_c["cells"] == 6
+    assert sum_c["median_ratio"] == pytest.approx(1.0, abs=0.15)
+    assert (pairs_c["se_predicted_upper"] >= pairs_c["se_predicted"] - 1e-12).all()
+    assert sum_c["covered_by_upper"] >= 0.7
+
+    # Unseen items at a different trial count (10 vs 5 epochs): predicts at held-out's 10 trials.
+    pairs_i, sum_i = il.check_plan(pilot, heldout_items, target="population", bootstrap=500, seed=1)
+    assert pairs_i["trials"].to_numpy() == pytest.approx(10.0)
+    assert sum_i["median_ratio"] == pytest.approx(1.0, abs=0.15)
+
+    # Fixed-items target compares within-item trial SE.
+    _, sum_f = il.check_plan(pilot, heldout_items, target="fixed", bootstrap=500, seed=1)
+    assert sum_f["target"] == "fixed"
+    assert sum_f["median_ratio"] == pytest.approx(1.0, abs=0.15)
+
+    # Validation errors.
+    with pytest.raises(DataError, match="at least two cells in the pilot"):
+        il.check_plan(solo, heldout_cells, target="population", bootstrap=50)
+    with pytest.raises(DataError, match="at least two cells"):
+        il.check_plan(pilot, solo, target="population", bootstrap=50)
+    with pytest.raises(DataError, match="target"):
+        il.check_plan(pilot, heldout_cells, target="invalid", bootstrap=50)
+
+
+def test_out_of_sample_inspect_planner_cli(logs, capsys):
+    argv = [
+        "inspect",
+        str(logs / "main"),
+        "--scorer",
+        "coin",
+        "--gap",
+        "10",
+        "--bootstrap",
+        "100",
+        "--check-against",
+        str(logs / "main"),
+    ]
+    assert cli.main(argv) == 0
+    text = capsys.readouterr().out
+    assert "Out-of-sample check (population, 1 pairs" in text
+    assert cli.main([*argv, "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["check"]["pairs"] == 1 and out["check"]["median_ratio"] > 0
