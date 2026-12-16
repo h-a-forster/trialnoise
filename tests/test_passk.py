@@ -395,3 +395,104 @@ def test_exact_vs_asymptotic_coverage_calibration():
     assert pk.coverage(dist, centre, pk.half_width([worst] * 5, kind="guaranteed")) >= Fraction(
         95, 100
     )
+
+
+@pytest.mark.parametrize("metric", pk.METRICS)
+def test_convolved_half_width_is_exact_sharp_and_tighter_than_bernstein(metric):
+    panels = [
+        [(5, Fraction(1, 2))] * 6,
+        [(4, Fraction(1, 4)), (5, Fraction(3, 4)), (6, Fraction(9, 10)), (4, Fraction(1, 2))],
+        [(5, Fraction(0)), (5, Fraction(1)), (5, Fraction(4, 5))],
+    ]
+    for tasks in panels:
+        for k in (1, 2, 4):
+            dist = pk.benchmark_law(tasks, k, metric)
+            centre = sum((pk.truth(p, k, metric) for _, p in tasks), Fraction(0)) / len(tasks)
+            for alpha in (0.05, 0.10):
+                h = pk.convolved_half_width(tasks, k, metric, alpha)
+                assert h == pk.law_half_width(dist, centre, alpha)
+                target = Fraction(1) - pk.rate(alpha)
+                assert pk.coverage(dist, centre, h) >= target
+                # Sharpness: the largest support distance strictly below h misses 1 - alpha.
+                smaller = [abs(v - centre) for v in dist if abs(v - centre) < h]
+                if smaller:
+                    assert pk.coverage(dist, centre, max(smaller)) < target
+                # Never looser than the Bernstein/Hoeffding tail inequality at true variances.
+                true_vars = [float(pk.variance(n, k, p, metric)) for n, p in tasks]
+                assert float(h) <= pk.half_width(true_vars, alpha, kind="guaranteed") + 1e-12
+    # Homogeneous 89-task panel uses repeated squaring and stays tighter than Bernstein.
+    big = [(5, Fraction(4, 5))] * 89
+    h_big = pk.convolved_half_width(big, 3)
+    dist_big = pk.benchmark_law(big, 3)
+    assert pk.coverage(dist_big, pk.truth(Fraction(4, 5), 3), h_big) >= Fraction(95, 100)
+    true_vars_big = [float(pk.variance(5, 3, Fraction(4, 5)))] * 89
+    assert float(h_big) < pk.half_width(true_vars_big, kind="guaranteed")
+
+
+@pytest.mark.parametrize("metric", pk.METRICS)
+def test_empirical_bernstein_exact_coverage_on_joint_outcomes(metric):
+    """Enumerate every joint outcome vector and verify exact coverage >= 1 - alpha."""
+    panels = [
+        [(3, Fraction(1, 2)), (3, Fraction(1, 2))],
+        [(4, Fraction(1, 10)), (4, Fraction(9, 10)), (4, Fraction(1, 2))],
+        [(3, Fraction(0)), (3, Fraction(1)), (3, Fraction(4, 5)), (3, Fraction(1, 5))],
+    ]
+    for tasks in panels:
+        masses = [pk.binomial(n, p) for n, p in tasks]
+        for k in (1, 2, 3):
+            true_mean = sum((pk.truth(p, k, metric) for _, p in tasks), Fraction(0)) / len(tasks)
+            for alpha in (0.05, 0.10):
+                covered = Fraction(0)
+                for counts in itertools.product(*(range(n + 1) for n, _ in tasks)):
+                    mass = math.prod(m[c] for m, c in zip(masses, counts, strict=True))
+                    vals = [
+                        pk.estimate(c, n, k, metric)
+                        for c, (n, _) in zip(counts, tasks, strict=True)
+                    ]
+                    mean = sum(vals, Fraction(0)) / len(vals)
+                    half = pk.empirical_bernstein_half_width(vals, alpha)
+                    if abs(float(mean - true_mean)) <= half + 1e-15:
+                        covered += mass
+                assert covered >= Fraction(1) - pk.rate(alpha), (metric, tasks, k, alpha)
+
+
+def test_empirical_bernstein_beats_worst_case_guaranteed_on_low_variance_panel():
+    import numpy as np
+
+    rng = np.random.default_rng(42)
+    t, n, k = 250, 5, 5
+    # Most tasks have p = 0.01 (so pass^5 ~ 0, almost zero variance), a few have p = 0.99.
+    ps = np.array([0.01] * 240 + [0.99] * 10)
+    truth_mean = float(np.mean(ps**k))
+    worst_sure = pk.half_width([pk.worst_variance(n, k)[0]] * t, kind="guaranteed")
+    hits = 0
+    eb_widths = []
+    reps = 400
+    for _ in range(reps):
+        c = rng.binomial(n, ps)
+        vals = (c == n).astype(float)
+        half = pk.empirical_bernstein_half_width(vals.tolist())
+        eb_widths.append(half)
+        if abs(float(vals.mean()) - truth_mean) <= half:
+            hits += 1
+    assert hits / reps >= 0.95
+    assert float(np.mean(eb_widths)) < worst_sure
+
+
+def test_benchmark_includes_empirical_bernstein_and_bounds_validate_inputs():
+    counts = [(5, 5), (0, 5), (3, 5), (4, 6)]
+    b = pk.benchmark(counts, 2)
+    lo, hi = b["empirical_bernstein"]
+    assert 0.0 <= lo <= b["estimate"] <= hi <= 1.0
+    assert b["empirical_bernstein_half"] > 0.0
+    with pytest.raises(DataError, match="non-empty"):
+        pk.law_half_width({})
+    with pytest.raises(DataError, match="alpha"):
+        pk.law_half_width({Fraction(0): Fraction(1)}, alpha=1.0)
+    with pytest.raises(DataError, match="at least two"):
+        pk.empirical_bernstein_half_width([0.5])
+    with pytest.raises(DataError, match="alpha"):
+        pk.empirical_bernstein_half_width([0.2, 0.8], alpha=0.0)
+    for bad in ([0.2, 1.1], [-0.1, 0.5], [0.5, math.nan], [0.5, math.inf]):
+        with pytest.raises(DataError, match=r"\[0, 1\]"):
+            pk.empirical_bernstein_half_width(bad)
