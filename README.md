@@ -3,6 +3,29 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 
+**In plain English:** AI coding leaderboards regularly celebrate a 2- or 3-percentage-point lead as a breakthrough. Because coding benchmarks only have a few dozen tasks and each run is noisy, small score gaps are often pure luck—repeating the same small benchmark more times reduces random trial noise, but it can never tell you whether one system will beat another on *new* tasks.
+
+`trialnoise` analyzes 46,830 public multi-vendor Terminal-Bench 2 trials (and ships as a Python package + CLI for your own evaluation logs) to separate task, model, scaffold, and trial noise, compute exact `pass^k` / `pass@k` intervals, and calculate how many tasks and trials a benchmark actually needs:
+- **A 3-point gap on 89 tasks is noise:** Proving a 3-point lead *on these 89 tasks alone* requires **17 trials per task**; proving it generalizes to *tasks like these* requires **717 tasks** (same model) or **1,008 tasks** (different model and scaffold) at 5 trials—and **0 of 107** adjacent leaderboard entries separate at Holm 0.05.
+- **More tasks beat more trials:** Doubling trials on 89 tasks (`89 × 10 = 890` trials) only lowers the minimum detectable effect from **8.6–10.2 pp** to **7.7–9.4 pp**, whereas **150 tasks × 5 trials** reaches **6.6–7.8 pp** using *fewer* total trials (750).
+- **Calibrated out of sample:** Evaluated on 252 near pairs across 39 unseen submissions, the planner's predicted standard errors match observed noise closely (median observed/predicted SE **0.94**, **83%** within ±20%), and `pass^5` from 5 trials on 89 tasks carries **±9.5 pp** uncertainty (with naive plug-in estimates biased by **+3.9 pp**).
+
+<details>
+<summary>Key terms (plain English)</summary>
+
+- **Minimum Detectable Effect (MDE):** The smallest true score difference between two systems that a benchmark design can reliably detect (at 80% power and 5% two-sided significance).
+- **Variance decomposition:** Splitting total benchmark noise into separate pieces—which task was chosen, which model/scaffold was used, how they interact, and random trial-to-trial luck.
+- **Fixed-task vs. population target:** Asking "did A beat B on *this exact set* of 89 tasks?" versus "will A beat B on *new tasks like these*?"—only adding more tasks shrinks task-sampling noise.
+- **Scaffold vs. model:** Separating the effect of the underlying LLM (model) from the surrounding tool harness, loop, and instructions (scaffold).
+- **`pass@k` and `pass^k`:** Summary metrics across $k$ repeated attempts per task—`pass@k` is the chance of passing *at least once* in $k$ tries, while `pass^k` is the stricter chance of passing *all $k$ times* in a row.
+- **Holm 0.05 correction:** A multiple-testing adjustment ensuring that when comparing dozens of leaderboard pairs at once, the chance of *any* false claim of separation stays below 5%.
+
+</details>
+
+---
+
+## Technical Overview
+
 **How many trials and tasks does it take to believe a 3-point gap between two coding agents?**
 
 On [Terminal-Bench 2](https://www.tbench.ai) (89 tasks × 5 trials), a 3-point gap is indistinguishable from noise: to claim agent A beats agent B *on these 89 tasks* takes **17 trials per task**; to claim it will beat B *on tasks like these* takes **717 tasks** at 5 trials when comparing two scaffolds on one model, or **1,008 tasks** when scaffold and model both differ. No number of repeated trials on 89 tasks gets there.
